@@ -13,8 +13,10 @@ use Refberg\SyliusAutopayPlugin\Api\Model\TransactionCancelled;
 use Refberg\SyliusAutopayPlugin\Config\AutopayCredentials;
 use Refberg\SyliusAutopayPlugin\Signature\SignatureVerifier;
 use Symfony\Component\HttpClient\HttpClient;
+use Tests\Refberg\SyliusAutopayPlugin\Support\MemoryLogger;
 use Tests\Refberg\SyliusAutopayPlugin\Support\SandboxEnvironment;
 use Tests\Refberg\SyliusAutopayPlugin\Support\SandboxOnlyHttpClient;
+use function array_map;
 use function bin2hex;
 use function random_bytes;
 use function sprintf;
@@ -31,6 +33,8 @@ final class SandboxFlowTest extends TestCase
 
     private AutopayCredentials $credentials;
 
+    private MemoryLogger $logger;
+
     protected function setUp(): void
     {
         $credentials = SandboxEnvironment::credentials();
@@ -39,7 +43,8 @@ final class SandboxFlowTest extends TestCase
         }
 
         $this->credentials = $credentials;
-        $this->client = new AutopayClient(new SandboxOnlyHttpClient(HttpClient::create()), new SignatureVerifier());
+        $this->logger = new MemoryLogger();
+        $this->client = new AutopayClient(new SandboxOnlyHttpClient(HttpClient::create()), new SignatureVerifier(), $this->logger);
     }
 
     /**
@@ -112,9 +117,7 @@ final class SandboxFlowTest extends TestCase
         $second = $this->client->createRefund($this->credentials, $remoteId, 1, 'PLN', $messageId);
 
         self::assertSame($first->messageId, $second->messageId);
-        self::assertContains($this->client->retrieveRefundStatus($this->credentials, $messageId), [
-            RefundCreated::STATUS_PENDING,
-            RefundCreated::STATUS_DONE,
-        ]);
+        self::assertContains($second->status, [RefundCreated::STATUS_PENDING, RefundCreated::STATUS_DONE]);
+        self::assertContains('MESSAGE_ID_NOT_UNIQUE', array_map(static fn (array $record): mixed => $record['context']['autopay_error'] ?? null, $this->logger->records));
     }
 }

@@ -128,6 +128,13 @@ final readonly class RefundPaymentRequestHandler
 
         $details->updateRefundStatus($messageId, $refund->status);
         $details->save();
+        if (RefundCreated::STATUS_CANCELED === $refund->status) {
+            $this->logger->error('Autopay canceled a refund; it has to be handled manually.', [
+                'payment_id' => $payment->getId(),
+                'remote_id' => $remoteId,
+                'message_id' => $messageId,
+            ]);
+        }
 
         $this->completeRequest($paymentRequest, [
             'order_id' => $orderId,

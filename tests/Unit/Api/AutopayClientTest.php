@@ -21,6 +21,7 @@ use Symfony\Contracts\HttpClient\ResponseInterface;
 use Tests\Refberg\SyliusAutopayPlugin\Support\Credentials;
 use Tests\Refberg\SyliusAutopayPlugin\Support\FakeAutopay;
 use Tests\Refberg\SyliusAutopayPlugin\Support\MemoryLogger;
+use function array_pop;
 use function json_encode;
 use function parse_str;
 use function sprintf;
@@ -412,7 +413,7 @@ final class AutopayClientTest extends TestCase
         $client->retrieveTransaction(Credentials::fake(), 'ORDER-1');
     }
 
-    public function test_it_requests_a_refund_once_per_message_id(): void
+    public function test_repeated_refund_message_id_reads_the_status_instead_of_refunding_again(): void
     {
         $this->client->startTransaction(Credentials::fake(), self::transaction('ORDER-1'));
         $this->autopay->setStatus('ORDER-1', 'SUCCESS');
@@ -420,13 +421,105 @@ final class AutopayClientTest extends TestCase
         $messageId = str_repeat('a', 32);
 
         $first = $this->client->createRefund(Credentials::fake(), $remoteId, 1500, 'PLN', $messageId);
+        $this->autopay->setRefundStatus($messageId, 'DONE');
         $second = $this->client->createRefund(Credentials::fake(), $remoteId, 1500, 'PLN', $messageId);
 
         self::assertEquals(new RefundCreated($messageId, RefundCreated::STATUS_PENDING), $first);
-        self::assertEquals($first, $second);
+        self::assertEquals(new RefundCreated($messageId, RefundCreated::STATUS_DONE), $second);
         self::assertCount(1, $this->autopay->refunds());
+        self::assertCount(1, $this->autopay->requests('POST', '#outDetails/v2$#'));
         parse_str($this->autopay->requests('POST', '#transactionRefund$#')[0]['body'], $sent);
         self::assertSame(FakeAutopay::sign(FakeAutopay::SERVICE_ID, $messageId, $remoteId, '15.00', 'PLN'), $sent['Hash'] ?? null);
+        self::assertContains([
+            'level' => 'info',
+            'message' => 'Autopay refund was already requested; reading its status.',
+            'context' => ['remote_id' => $remoteId, 'message_id' => $messageId, 'autopay_error' => 'MESSAGE_ID_NOT_UNIQUE'],
+        ], $this->logger->records);
+    }
+
+    public function test_repeated_refund_message_id_with_an_unreadable_status_is_a_transient_error(): void
+    {
+        $client = new AutopayClient(new MockHttpClient([
+            new MockResponse(self::messageIdNotUnique()),
+            new MockResponse('ERROR', ['http_code' => 503]),
+        ]), new SignatureVerifier());
+
+        try {
+            $client->createRefund(Credentials::fake(), 'R1', 1500, 'PLN', str_repeat('a', 32));
+            self::fail('Expected an exception.');
+        } catch (AutopayApiException $exception) {
+            self::assertTrue($exception->isTransient());
+        }
+    }
+
+    #[TestWith([404, 'NOT_FOUND', 'handle it manually in the Autopay panel if this persists'])]
+    #[TestWith([400, 'INVALID_HASH', 'it is read again after the configuration is fixed'])]
+    public function test_repeated_refund_message_id_with_a_status_that_cannot_be_read_stays_pending(int $httpStatus, string $errorStatus, string $logMessage): void
+    {
+        $messageId = str_repeat('a', 32);
+        $client = new AutopayClient(new MockHttpClient([
+            new MockResponse(self::messageIdNotUnique()),
+            new MockResponse((string) json_encode(['result' => 'ERROR', 'errorStatus' => $errorStatus]), ['http_code' => $httpStatus]),
+        ]), new SignatureVerifier(), $this->logger);
+
+        $refund = $client->createRefund(Credentials::fake(), 'R1', 1500, 'PLN', $messageId);
+
+        self::assertEquals(new RefundCreated($messageId, RefundCreated::STATUS_PENDING), $refund);
+        $last = array_pop($this->logger->records);
+        self::assertNotNull($last);
+        self::assertSame('error', $last['level']);
+        self::assertStringEndsWith($logMessage . '.', $last['message']);
+        self::assertSame(['remote_id' => 'R1', 'message_id' => $messageId, 'autopay_error' => $errorStatus], $last['context']);
+    }
+
+    public function test_repeated_refund_message_id_canceled_by_autopay_is_canceled(): void
+    {
+        $this->client->startTransaction(Credentials::fake(), self::transaction('ORDER-1'));
+        $this->autopay->setStatus('ORDER-1', 'SUCCESS');
+        $remoteId = $this->autopay->transaction('ORDER-1')['attempts'][0]['remoteID'];
+        $messageId = str_repeat('a', 32);
+        $this->client->createRefund(Credentials::fake(), $remoteId, 1500, 'PLN', $messageId);
+        $this->autopay->setRefundStatus($messageId, 'CANCELED_NO_FUNDS_ON_BALANCE');
+
+        $refund = $this->client->createRefund(Credentials::fake(), $remoteId, 1500, 'PLN', $messageId);
+
+        self::assertEquals(new RefundCreated($messageId, RefundCreated::STATUS_CANCELED), $refund);
+        self::assertCount(1, $this->autopay->refunds());
+    }
+
+    public function test_message_id_not_unique_is_recognised_whatever_the_http_status(): void
+    {
+        $messageId = str_repeat('a', 32);
+        $client = new AutopayClient(new MockHttpClient([
+            new MockResponse(self::messageIdNotUnique(), ['http_code' => 400]),
+            new MockResponse((string) json_encode(['serviceId' => 100001, 'messageId' => $messageId, 'status' => 'DONE', 'remoteOutId' => 'X', 'hash' => FakeAutopay::sign(FakeAutopay::SERVICE_ID, $messageId, 'DONE', 'X')])),
+        ]), new SignatureVerifier());
+
+        self::assertEquals(new RefundCreated($messageId, RefundCreated::STATUS_DONE), $client->createRefund(Credentials::fake(), 'R1', 1500, 'PLN', $messageId));
+    }
+
+    public function test_message_id_not_unique_outside_an_error_document_is_an_invalid_refund_response(): void
+    {
+        $body = '<transactionRefund><name>MESSAGE_ID_NOT_UNIQUE</name></transactionRefund>';
+        $client = new AutopayClient(new MockHttpClient(new MockResponse($body)), new SignatureVerifier());
+
+        $this->expectException(AutopayApiException::class);
+
+        $client->createRefund(Credentials::fake(), 'R1', 1500, 'PLN', str_repeat('a', 32));
+    }
+
+    #[TestWith([200, '<error><name>TRANSACTION_NOT_FOUND</name></error>', 'TRANSACTION_NOT_FOUND'])]
+    #[TestWith([400, '<error><name>TRANSACTION_NOT_FOUND</name></error>', 'TRANSACTION_NOT_FOUND'])]
+    public function test_other_refund_errors_are_api_exceptions(int $status, string $body, string $errorName): void
+    {
+        $client = new AutopayClient(new MockHttpClient(new MockResponse($body, ['http_code' => $status])), new SignatureVerifier());
+
+        try {
+            $client->createRefund(Credentials::fake(), 'R1', 1500, 'PLN', str_repeat('a', 32));
+            self::fail('Expected an exception.');
+        } catch (AutopayApiException $exception) {
+            self::assertSame($errorName, $exception->getErrorName());
+        }
     }
 
     public function test_refund_confirmation_with_a_wrong_hash_is_rejected(): void
@@ -470,6 +563,11 @@ final class AutopayClientTest extends TestCase
         $this->expectException(AutopayApiException::class);
 
         $this->client->retrieveRefundStatus(Credentials::fake(), str_repeat('c', 32));
+    }
+
+    private static function messageIdNotUnique(): string
+    {
+        return '<error><statusCode>1</statusCode><name>MESSAGE_ID_NOT_UNIQUE</name><description>ID komunikatu ' . str_repeat('a', 32) . ' nie jest unikalny</description></error>';
     }
 
     /**

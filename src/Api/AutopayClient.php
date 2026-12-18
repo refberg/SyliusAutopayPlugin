@@ -51,6 +51,8 @@ final readonly class AutopayClient implements AutopayClientInterface
     /** Hash order of the transactionStatus fields; Autopay sends the elements in another order. */
     private const STATUS_HASH_FIELDS = ['orderID', 'remoteID', 'amount', 'currency', 'gatewayID', 'paymentDate', 'paymentStatus', 'paymentStatusDetails'];
 
+    private const MESSAGE_ID_NOT_UNIQUE = 'MESSAGE_ID_NOT_UNIQUE';
+
     public function __construct(
         private HttpClientInterface $httpClient,
         private SignatureVerifierInterface $signatureVerifier,
@@ -175,6 +177,10 @@ final readonly class AutopayClient implements AutopayClientInterface
             'Amount' => Amount::format($amount),
             'Currency' => $currency,
         ], self::HEADER_API);
+        if ($xml instanceof SimpleXMLElement && 'error' === $xml->getName() && self::MESSAGE_ID_NOT_UNIQUE === Xml::text($xml, 'name')) {
+            return $this->repeatedRefund($credentials, $remoteId, $messageId);
+        }
+
         $this->assertNoError('Creating Autopay refund failed', $statusCode, $xml);
 
         if (
@@ -225,6 +231,35 @@ final readonly class AutopayClient implements AutopayClientInterface
             str_starts_with($status, 'CANCELED') => RefundCreated::STATUS_CANCELED,
             default => RefundCreated::STATUS_PENDING,
         };
+    }
+
+    /**
+     * Autopay does not refund a MessageID twice, but answers the repeated request with an error
+     * instead of the confirmation, so the refund it accepted before is read from outDetails.
+     */
+    private function repeatedRefund(AutopayCredentials $credentials, string $remoteId, string $messageId): RefundCreated
+    {
+        $this->logger->info('Autopay refund was already requested; reading its status.', [
+            'remote_id' => $remoteId,
+            'message_id' => $messageId,
+            'autopay_error' => self::MESSAGE_ID_NOT_UNIQUE,
+        ]);
+
+        try {
+            return new RefundCreated($messageId, $this->retrieveRefundStatus($credentials, $messageId));
+        } catch (AutopayApiException $exception) {
+            if ($exception->isTransient()) {
+                throw $exception;
+            }
+
+            $this->logger->error($exception->isAuthorizationError() ? 'Autopay rejected the credentials while reading the refund status; it is read again after the configuration is fixed.' : 'Autopay knows the refund MessageID, but its status could not be read; refberg:autopay:refresh-refunds reads it again, handle it manually in the Autopay panel if this persists.', [
+                'remote_id' => $remoteId,
+                'message_id' => $messageId,
+                'autopay_error' => $exception->getErrorName(),
+            ]);
+
+            return new RefundCreated($messageId, RefundCreated::STATUS_PENDING);
+        }
     }
 
     /**

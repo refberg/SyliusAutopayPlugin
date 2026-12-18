@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Tests\Refberg\SyliusAutopayPlugin\Unit\CommandHandler;
 
 use PHPUnit\Framework\TestCase;
+use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 use Refberg\SyliusAutopayPlugin\Api\AutopayClient;
 use Refberg\SyliusAutopayPlugin\Api\Model\RefundCreated;
 use Refberg\SyliusAutopayPlugin\Command\RefundPaymentRequest;
@@ -17,10 +19,13 @@ use Sylius\Bundle\PaymentBundle\Provider\PaymentRequestProviderInterface;
 use Sylius\Component\Payment\Model\PaymentInterface;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
 use Symfony\Component\HttpClient\MockHttpClient;
+use Tests\Refberg\SyliusAutopayPlugin\Support\Credentials;
 use Tests\Refberg\SyliusAutopayPlugin\Support\FakeAutopay;
 use Tests\Refberg\SyliusAutopayPlugin\Support\HandlerFixtures;
+use Tests\Refberg\SyliusAutopayPlugin\Support\MemoryLogger;
 use Tests\Refberg\SyliusAutopayPlugin\Support\PaymentStateMachine;
 use function str_repeat;
+use function str_replace;
 
 final class RefundPaymentRequestHandlerTest extends TestCase
 {
@@ -80,10 +85,36 @@ final class RefundPaymentRequestHandlerTest extends TestCase
         self::assertCount(1, PaymentDetails::of($payment)->refunds());
     }
 
+    public function test_refund_already_canceled_by_autopay_is_recorded_as_canceled_and_logged(): void
+    {
+        $logger = new MemoryLogger();
+        [$handler, $autopay, $paymentRequest, $payment] = $this->handler(logger: $logger);
+        $client = new AutopayClient(new MockHttpClient($autopay), new SignatureVerifier());
+        $client->startTransaction(Credentials::fake(), ['OrderID' => 'O1', 'Amount' => '15.00', 'Description' => 'Order 1', 'Currency' => 'PLN', 'CustomerEmail' => 'buyer@example.com']);
+        $autopay->setStatus('O1', 'SUCCESS');
+        $remoteId = $autopay->transaction('O1')['attempts'][0]['remoteID'];
+        $messageId = str_replace('-', '', HandlerFixtures::HASH);
+        $client->createRefund(Credentials::fake(), $remoteId, 1500, 'PLN', $messageId);
+        $autopay->setRefundStatus($messageId, 'CANCELED_NO_FUNDS_ON_BALANCE');
+        $details = PaymentDetails::of($payment);
+        $details->addOrder('O1', FakeAutopay::SERVICE_ID, $remoteId, 1500, 'PLN');
+        $details->setCompletedOrderId('O1');
+        $details->save();
+
+        $handler(new RefundPaymentRequest(HandlerFixtures::HASH));
+
+        self::assertSame(RefundCreated::STATUS_CANCELED, PaymentDetails::of($payment)->refunds()[$messageId]['status'] ?? null);
+        self::assertCount(1, $autopay->refunds());
+        self::assertContains(
+            ['level' => 'error', 'message' => 'Autopay canceled a refund; it has to be handled manually.', 'context' => ['payment_id' => 42, 'remote_id' => $remoteId, 'message_id' => $messageId]],
+            $logger->records,
+        );
+    }
+
     /**
      * @return array{RefundPaymentRequestHandler, FakeAutopay, PaymentRequestInterface, PaymentInterface}
      */
-    private function handler(?PaymentLockerInterface $paymentLocker = null): array
+    private function handler(?PaymentLockerInterface $paymentLocker = null, LoggerInterface $logger = new NullLogger()): array
     {
         $autopay = new FakeAutopay();
         $method = HandlerFixtures::method();
@@ -98,6 +129,7 @@ final class RefundPaymentRequestHandlerTest extends TestCase
             new AutopayClient(new MockHttpClient($autopay), new SignatureVerifier()),
             $paymentLocker ?? self::createStub(PaymentLockerInterface::class),
             new PaymentStateMachine(),
+            $logger,
         );
 
         return [$handler, $autopay, $paymentRequest, $payment];
