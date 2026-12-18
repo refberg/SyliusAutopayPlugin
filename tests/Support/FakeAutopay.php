@@ -391,7 +391,16 @@ final class FakeAutopay
             return self::error('TRANSACTION_NOT_FOUND', 200);
         }
 
-        return self::xml(self::signedTransactionList($this->transactions[$orderId]['attempts']));
+        $attempts = [];
+        foreach ($this->transactions[$orderId]['attempts'] as $attempt) {
+            $attempts[] = $attempt + ['gatewayID' => '106'] + match ($attempt['paymentStatus']) {
+                'SUCCESS' => ['paymentDate' => '20261218145106', 'paymentStatusDetails' => 'AUTHORIZED'],
+                'FAILURE' => ['paymentDate' => '20261218145106', 'paymentStatusDetails' => 'EXPIRED'],
+                default => [],
+            };
+        }
+
+        return self::xml(self::signedTransactionList($attempts));
     }
 
     /**
@@ -520,20 +529,29 @@ final class FakeAutopay
     }
 
     /**
-     * transactionStatus answer: the hash covers serviceID and the fields of every attempt in order.
+     * transactionStatus answer: the hash covers serviceID and the fields of every attempt in the documented order,
+     * but the elements come in the order of the test environment, with amount and currency last (A4).
      *
      * @param list<array<string, string>> $attempts
      */
     public static function signedTransactionList(array $attempts): string
     {
         $values = [self::SERVICE_ID];
+        $sent = [];
         foreach ($attempts as $attempt) {
-            foreach ($attempt as $value) {
-                $values[] = $value;
+            foreach (['orderID', 'remoteID', 'amount', 'currency', 'gatewayID', 'paymentDate', 'paymentStatus', 'paymentStatusDetails'] as $field) {
+                $values[] = $attempt[$field] ?? '';
             }
+            $element = [];
+            foreach (['orderID', 'remoteID', 'gatewayID', 'paymentDate', 'paymentStatus', 'paymentStatusDetails', 'amount', 'currency'] as $field) {
+                if (isset($attempt[$field])) {
+                    $element[$field] = $attempt[$field];
+                }
+            }
+            $sent[] = $element + $attempt;
         }
 
-        return self::transactionListXml(self::SERVICE_ID, $attempts, self::sign(...$values));
+        return self::transactionListXml(self::SERVICE_ID, $sent, self::sign(...$values));
     }
 
     /**

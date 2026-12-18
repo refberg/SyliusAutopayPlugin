@@ -53,5 +53,7 @@ deprecations are added in 1.x releases, and deprecated code is removed in 2.0.
 - After a transaction pays the payment, the plugin also asks Autopay to cancel its `FAILURE` transactions: an attempt
   that the customer started again there and that waits for the payment is cancelled. If such a transaction is paid
   anyway, the payment gets the `duplicate_payment` warning.
+- The status check after the customer returns verifies the transaction status hash in the documented field order;
+  Autopay sends the elements in another order, so every status answer was rejected as having an invalid hash.
 
 ### Removed

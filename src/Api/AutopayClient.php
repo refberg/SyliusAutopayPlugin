@@ -48,6 +48,9 @@ final readonly class AutopayClient implements AutopayClientInterface
 
     private const NOT_CONFIRMED = 'NOTCONFIRMED';
 
+    /** Hash order of the transactionStatus fields; Autopay sends the elements in another order. */
+    private const STATUS_HASH_FIELDS = ['orderID', 'remoteID', 'amount', 'currency', 'gatewayID', 'paymentDate', 'paymentStatus', 'paymentStatusDetails'];
+
     public function __construct(
         private HttpClientInterface $httpClient,
         private SignatureVerifierInterface $signatureVerifier,
@@ -92,7 +95,7 @@ final readonly class AutopayClient implements AutopayClientInterface
         $this->assertNoError('Retrieving Autopay transaction failed', $statusCode, $xml);
         if (
             !$xml instanceof SimpleXMLElement ||
-            !$this->signatureVerifier->verify(Xml::signedValues($xml), Xml::text($xml, 'hash'), $credentials)
+            !$this->signatureVerifier->verify(self::statusSignedValues($xml), Xml::text($xml, 'hash'), $credentials)
         ) {
             throw $this->invalidResponse('Autopay transaction status response has an invalid hash or body.', $statusCode);
         }
@@ -102,8 +105,7 @@ final readonly class AutopayClient implements AutopayClientInterface
         $paidRemoteIds = [];
         $items = $xml->xpath('//transaction');
         foreach (is_array($items) ? $items : [] as $item) {
-            $itemOrderId = Xml::text($item, 'orderID') ?? Xml::text($xml, 'orderID');
-            if ($itemOrderId !== $orderId) {
+            if (Xml::text($item, 'orderID') !== $orderId) {
                 continue;
             }
 
@@ -312,5 +314,21 @@ final readonly class AutopayClient implements AutopayClientInterface
         $this->logger->error($message, ['http_status' => $statusCode]);
 
         return new AutopayApiException($message, $statusCode >= 500 ? $statusCode : 502);
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function statusSignedValues(SimpleXMLElement $xml): array
+    {
+        $values = [(string) Xml::text($xml, 'serviceID')];
+        $items = $xml->xpath('//transaction');
+        foreach (is_array($items) ? $items : [] as $item) {
+            foreach (self::STATUS_HASH_FIELDS as $field) {
+                $values[] = (string) Xml::text($item, $field);
+            }
+        }
+
+        return $values;
     }
 }

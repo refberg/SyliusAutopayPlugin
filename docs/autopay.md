@@ -66,8 +66,10 @@ one `OrderID` give HTTP 403 with `LIMIT_REQUESTED_TRANSACTIONS_WITH_THE_SAME_ORD
 | a `PENDING` one and no `SUCCESS`           | `PENDING`                                           |
 | only `FAILURE`                             | `FAILURE` – the Sylius payment stays `new`, a new attempt can still pay it |
 
-- **A4** – The elements of the answer come in the documented hash order (the documentation shows the hash chain,
-  not a full example document).
+- **A4** – Checked on the test environment on 2026-12-18, also on an answer with two transactions of one `OrderID`:
+  the elements of each transaction come in another order than the hash: `orderID, remoteID, gatewayID, paymentDate,
+  paymentStatus, paymentStatusDetails, amount, currency` (`gatewayID`, `paymentDate` and `paymentStatusDetails` when
+  present). The plugin computes the hash in the documented order, whatever the order of the elements.
 
 ## ITN (transaction notifications)
 
