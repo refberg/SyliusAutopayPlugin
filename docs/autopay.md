@@ -92,9 +92,20 @@ message: 12 times every 3 minutes, 144 times every 10 minutes, 48 times every ho
 
 `POST /settlementapi/transactionRefund` with `ServiceID, MessageID, RemoteID, Amount, Currency, Hash`; the answer is
 `<transactionRefund><serviceID/><messageID/><hash/></transactionRefund>` signed with `serviceID|messageID`.
-`MessageID` (32 characters) makes the call idempotent: a repeated `MessageID` is confirmed without a second refund.
-The plugin derives it from the refund payment request hash. A full refund can be made once; partial refunds as long as
-their sum does not exceed the transaction. Refunds are possible up to 12 months back (BLIK: 6 months),
+`MessageID` (32 characters) is never refunded twice, but a repeated `MessageID` is not confirmed: the test environment
+(2026-12-18) answers HTTP 200 with `<error>` `MESSAGE_ID_NOT_UNIQUE` ("ID komunikatu <id> nie jest unikalny"), while
+`outDetails/v2` knows the first refund. The plugin then records the status read from `outDetails/v2`, whatever the
+HTTP status of the error. An `outDetails/v2` answer with an invalid hash or `messageId` is treated as a temporary
+error: a refund still `REQUESTING` stays `REQUESTING` and is requested again, a `PENDING` one stays `PENDING` and its
+status is read again. When the status cannot be read for a reason other than a temporary error (e.g. `outDetails/v2`
+does not know the `MessageID`, or its answer has no status), the refund stays `PENDING` with an error in the log;
+`refberg:autopay:refresh-refunds` reads the status again and reports a failed read on every run, and the refund is
+handled manually in the Autopay panel if this persists. When Autopay rejects the credentials, the refund also stays
+`PENDING`, and its status is read again once the configuration is fixed. The command reads only payments updated within
+its `--days` window (30 by default) and a failed read does not update the payment, so an older refund is read with
+`refberg:autopay:refresh-refunds --days N`.
+The plugin derives `MessageID` from the refund payment request hash. A full refund can be made once; partial refunds
+as long as their sum does not exceed the transaction. Refunds are possible up to 12 months back (BLIK: 6 months),
 otherwise `TRANSACTION_TOO_OLD_TO_REFUND`. A confirmed request is processed asynchronously (up to 30 minutes) and
 can still fail.
 

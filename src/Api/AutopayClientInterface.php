@@ -35,7 +35,8 @@ interface AutopayClientInterface
     public function cancelTransaction(AutopayCredentials $credentials, string $orderId, string $messageId): TransactionCancelled;
 
     /**
-     * Requests a refund of a paid transaction. The same $messageId never creates a second refund.
+     * Requests a refund of a paid transaction. The same $messageId never creates a second refund:
+     * a repeated $messageId returns the status read from outDetails.
      *
      * @throws AutopayException
      */

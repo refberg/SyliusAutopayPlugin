@@ -145,8 +145,43 @@ final class RefundFlowTest extends IntegrationTestCase
 
         self::assertArrayHasKey($messageId, $this->autopay->refunds());
         self::assertSame('PENDING', $this->details($payment)->refunds()[$messageId]['status']);
-        // Requested again with the same MessageID: still one refund at Autopay.
+        // A PENDING refund is only read again: still one refund at Autopay.
         $this->refreshRefunds();
+        self::assertCount(1, $this->autopay->refunds());
+    }
+
+    public function test_refund_accepted_by_autopay_without_an_answer_is_not_canceled_by_the_refresh_command(): void
+    {
+        $payment = $this->paidPayment();
+        $this->autopay->acceptNextRefundWithoutAnswer();
+
+        $this->refundInAdmin($payment);
+
+        $requests = $this->paymentRequests(PaymentRequestInterface::ACTION_REFUND);
+        self::assertSame(PaymentRequestInterface::STATE_FAILED, $requests[0]->getState());
+        $messageId = str_replace('-', '', (string) $requests[0]->getId());
+        self::assertSame('REQUESTING', $this->details($payment)->refunds()[$messageId]['status']);
+
+        self::assertSame(Command::SUCCESS, $this->refreshRefunds()->getStatusCode());
+
+        $details = $this->details($payment);
+        self::assertSame('PENDING', $details->refunds()[$messageId]['status']);
+        self::assertTrue($details->hasActiveRefund());
+        self::assertCount(1, $this->autopay->refunds());
+    }
+
+    public function test_done_refund_accepted_by_autopay_without_an_answer_is_recorded_as_done(): void
+    {
+        $payment = $this->paidPayment();
+        $this->autopay->acceptNextRefundWithoutAnswer();
+        $this->refundInAdmin($payment);
+        $messageId = (string) array_key_first($this->autopay->refunds());
+        $this->autopay->setRefundStatus($messageId, 'DONE');
+
+        self::assertSame(Command::SUCCESS, $this->refreshRefunds()->getStatusCode());
+
+        self::assertSame('DONE', $this->details($payment)->refunds()[$messageId]['status']);
+        self::assertSame(1500, $this->details($payment)->finalizedRefundAmount());
         self::assertCount(1, $this->autopay->refunds());
     }
 

@@ -55,5 +55,7 @@ deprecations are added in 1.x releases, and deprecated code is removed in 2.0.
   anyway, the payment gets the `duplicate_payment` warning.
 - The status check after the customer returns verifies the transaction status hash in the documented field order;
   Autopay sends the elements in another order, so every status answer was rejected as having an invalid hash.
+- A refund requested again with the same `MessageID` (Autopay answers `MESSAGE_ID_NOT_UNIQUE`) is no longer recorded as
+  canceled; its status is read from `outDetails/v2`.
 
 ### Removed

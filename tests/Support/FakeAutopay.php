@@ -74,6 +74,8 @@ final class FakeAutopay
 
     private int $counter = 0;
 
+    private ?int $unansweredRefundStatus = null;
+
     /** @var list<string> */
     private array $cancelRequests = [];
 
@@ -165,6 +167,14 @@ final class FakeAutopay
     public function failNextRequest(int $httpStatus, string $errorName = 'SYSTEM_ERROR'): void
     {
         $this->queuedFailures[] = [$httpStatus, $errorName];
+    }
+
+    /**
+     * The next refund is made, but its answer is lost, as when Autopay times out after accepting it.
+     */
+    public function acceptNextRefundWithoutAnswer(int $httpStatus = 504): void
+    {
+        $this->unansweredRefundStatus = $httpStatus;
     }
 
     /**
@@ -419,26 +429,35 @@ final class FakeAutopay
             return self::error('INVALID_PARAMS', 200, 'MessageID must have 32 characters.');
         }
 
-        // The same MessageID never refunds twice; a refund above the balance is refused.
-        if (!isset($this->refunds[$messageId])) {
-            $attempt = $this->attemptByRemoteId($remoteId);
-            if (null === $attempt || 'SUCCESS' !== $attempt['paymentStatus']) {
-                return self::error('TRANSACTION_NOT_FOUND', 200);
-            }
+        // A repeated MessageID is refused instead of refunding twice; a refund above the balance is refused.
+        if (isset($this->refunds[$messageId])) {
+            return self::error('MESSAGE_ID_NOT_UNIQUE', 200, sprintf('ID komunikatu %s nie jest unikalny', $messageId));
+        }
 
-            $amount = (int) round((float) ($form['Amount'] ?? $attempt['amount']) * 100);
-            $balance = (int) round((float) $attempt['amount'] * 100) - ($this->refunded[$remoteId] ?? 0);
-            if ($amount > $balance) {
-                return self::error('AMOUNT_EXCEEDS_BALANCE', 200);
-            }
+        $attempt = $this->attemptByRemoteId($remoteId);
+        if (null === $attempt || 'SUCCESS' !== $attempt['paymentStatus']) {
+            return self::error('TRANSACTION_NOT_FOUND', 200);
+        }
 
-            $this->refunded[$remoteId] = ($this->refunded[$remoteId] ?? 0) + $amount;
-            $this->refunds[$messageId] = [
-                'remoteID' => $remoteId,
-                'amount' => $form['Amount'] ?? $attempt['amount'],
-                'currency' => $form['Currency'] ?? $attempt['currency'],
-                'status' => 'NEW',
-            ];
+        $amount = (int) round((float) ($form['Amount'] ?? $attempt['amount']) * 100);
+        $balance = (int) round((float) $attempt['amount'] * 100) - ($this->refunded[$remoteId] ?? 0);
+        if ($amount > $balance) {
+            return self::error('AMOUNT_EXCEEDS_BALANCE', 200);
+        }
+
+        $this->refunded[$remoteId] = ($this->refunded[$remoteId] ?? 0) + $amount;
+        $this->refunds[$messageId] = [
+            'remoteID' => $remoteId,
+            'amount' => $form['Amount'] ?? $attempt['amount'],
+            'currency' => $form['Currency'] ?? $attempt['currency'],
+            'status' => 'NEW',
+        ];
+
+        if (null !== $this->unansweredRefundStatus) {
+            $httpStatus = $this->unansweredRefundStatus;
+            $this->unansweredRefundStatus = null;
+
+            return self::error('', $httpStatus);
         }
 
         return self::xml(sprintf(
