@@ -259,6 +259,58 @@ final class AutopayClientTest extends TestCase
         }
     }
 
+    public function test_transaction_state_hash_is_verified_in_the_documented_order_of_the_fields(): void
+    {
+        $xml = sprintf(
+            '<transactionList><serviceID>%s</serviceID><transactions><transaction><orderID>ORDER-1</orderID><remoteID>R</remoteID><paymentStatus>SUCCESS</paymentStatus><amount>15.00</amount><currency>PLN</currency></transaction></transactions><hash>%s</hash></transactionList>',
+            FakeAutopay::SERVICE_ID,
+            FakeAutopay::sign(FakeAutopay::SERVICE_ID, 'ORDER-1', 'R', '15.00', 'PLN', 'SUCCESS'),
+        );
+        $client = new AutopayClient(new MockHttpClient(new MockResponse($xml)), new SignatureVerifier());
+
+        $transaction = $client->retrieveTransaction(Credentials::fake(), 'ORDER-1');
+
+        self::assertEquals(new AutopayTransaction('ORDER-1', 'R', 'SUCCESS', 1500, 'PLN', FakeAutopay::SERVICE_ID, ['R']), $transaction);
+    }
+
+    public function test_transaction_state_with_attempts_in_the_order_of_the_test_environment_is_verified(): void
+    {
+        $xml = sprintf(
+            '<transactionList><serviceID>%s</serviceID><transactions>' .
+            '<transaction><orderID>ORDER-1</orderID><remoteID>R1</remoteID><gatewayID>106</gatewayID><paymentDate>20261218145106</paymentDate><paymentStatus>FAILURE</paymentStatus><paymentStatusDetails>EXPIRED</paymentStatusDetails><amount>15.00</amount><currency>PLN</currency></transaction>' .
+            '<transaction><orderID>ORDER-1</orderID><remoteID>R2</remoteID><gatewayID>106</gatewayID><paymentDate>20261218145230</paymentDate><paymentStatus>SUCCESS</paymentStatus><paymentStatusDetails>AUTHORIZED</paymentStatusDetails><amount>15.00</amount><currency>PLN</currency></transaction>' .
+            '</transactions><hash>%s</hash></transactionList>',
+            FakeAutopay::SERVICE_ID,
+            FakeAutopay::sign(
+                FakeAutopay::SERVICE_ID,
+                ...['ORDER-1', 'R1', '15.00', 'PLN', '106', '20261218145106', 'FAILURE', 'EXPIRED'],
+                ...['ORDER-1', 'R2', '15.00', 'PLN', '106', '20261218145230', 'SUCCESS', 'AUTHORIZED'],
+            ),
+        );
+        $client = new AutopayClient(new MockHttpClient(new MockResponse($xml)), new SignatureVerifier());
+
+        $transaction = $client->retrieveTransaction(Credentials::fake(), 'ORDER-1');
+
+        self::assertEquals(new AutopayTransaction('ORDER-1', 'R2', 'SUCCESS', 1500, 'PLN', FakeAutopay::SERVICE_ID, ['R2']), $transaction);
+    }
+
+    public function test_order_id_outside_the_transaction_is_ignored(): void
+    {
+        $xml = sprintf(
+            '<transactionList><serviceID>%s</serviceID><orderID>ORDER-1</orderID><transactions><transaction><remoteID>R</remoteID><paymentStatus>SUCCESS</paymentStatus><amount>15.00</amount><currency>PLN</currency></transaction></transactions><hash>%s</hash></transactionList>',
+            FakeAutopay::SERVICE_ID,
+            FakeAutopay::sign(FakeAutopay::SERVICE_ID, 'R', '15.00', 'PLN', 'SUCCESS'),
+        );
+        $client = new AutopayClient(new MockHttpClient(new MockResponse($xml)), new SignatureVerifier());
+
+        try {
+            $client->retrieveTransaction(Credentials::fake(), 'ORDER-1');
+            self::fail('Expected an exception.');
+        } catch (AutopayApiException $exception) {
+            self::assertSame(404, $exception->getHttpStatusCode());
+        }
+    }
+
     public function test_order_id_paid_twice_reports_every_paid_attempt(): void
     {
         $started = $this->client->startTransaction(Credentials::fake(), self::transaction('ORDER-1'));
