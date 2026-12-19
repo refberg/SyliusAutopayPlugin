@@ -251,6 +251,11 @@ uda się później (ISTN `FAILURE` albo status `CANCELED_*`), plugin zapisuje go
 pozostaje `refunded` – zwróć pieniądze ręcznie w panelu Autopay. Anulowany zwrot, który Autopay jednak zrealizuje
 (np. po ponowieniu przez support), zostaje zapisany jako zrealizowany z ISTN albo sprawdzenia statusu.
 
+Jeśli powiadomienie Autopay zmieniło stan płatności po jej wczytaniu (np. ISTN pełnego zwrotu zleconego w panelu
+Autopay), stan zapisany przez powiadomienie zostaje: zwrot albo kończy się bez wywołania Autopay, bo powiadomienie już
+zapisało zwrot, albo kończy się wyjątkiem `Doctrine\ORM\OptimisticLockException` (HTTP 409 w API, strona błędu w panelu
+administracyjnym) bez zapisu czegokolwiek; odśwież stronę i sprawdź płatność ponownie.
+
 ### Zwroty zrobione w panelu Autopay
 
 Przy włączonym ISTN zwrot opłaconej transakcji, którego Sylius nie zlecał, jest zapisywany w szczegółach płatności jako
@@ -270,6 +275,13 @@ payment request anulowania jest oznaczany jako nieudany i logowany jest
 błąd; późniejszy ITN zapisuje ostrzeżenie `payment_completed_after_failure`, a płatność nie jest kończona. Zwróć ją
 w panelu Autopay. Transakcji innego serwisu Autopay (rozpoczętych przed zmianą metody) nie da się anulować bieżącymi
 danymi; dostają ostrzeżenie `transaction_not_cancelled_at_autopay`.
+
+Jeśli powiadomienie Autopay zmieniło stan płatności po jej wczytaniu (np. ITN `SUCCESS`), anulowanie kończy się
+wyjątkiem `Doctrine\ORM\OptimisticLockException` (HTTP 409 w API, strona błędu w panelu administracyjnym) i nic nie
+zostaje zapisane, więc np. opłacona płatność nie zostaje nadpisana jako anulowana; odśwież stronę i zdecyduj ponownie
+(np. zwróć płatność). Komenda `sylius:cancel-unpaid-orders` przerywa się na tym wyjątku; część zamówień bieżącej paczki
+anulowanych przed nim może być już zapisana, pozostałe (w tym zamówienie z konfliktem) nie, a następne uruchomienie je
+dokończy. Przed tym uruchomieniem chroni zamówienie opłacona płatność (ITN `SUCCESS`).
 
 ## Ograniczenia
 

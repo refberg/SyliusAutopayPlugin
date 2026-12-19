@@ -8,13 +8,16 @@ use DateTime;
 use Doctrine\Common\DataFixtures\Purger\ORMPurger;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\Persistence\ObjectRepository;
+use Refberg\SyliusAutopayPlugin\Api\Model\RefundCreated;
 use Refberg\SyliusAutopayPlugin\AutopayGateway;
 use Refberg\SyliusAutopayPlugin\Payment\PaymentDetails;
+use Sylius\Abstraction\StateMachine\StateMachineInterface;
 use Sylius\Bundle\PaymentBundle\Announcer\PaymentRequestAnnouncerInterface;
 use Sylius\Bundle\PayumBundle\Model\GatewayConfig;
 use Sylius\Component\Core\Model\ChannelInterface;
 use Sylius\Component\Core\Model\CustomerInterface;
 use Sylius\Component\Core\Model\OrderInterface;
+use Sylius\Component\Core\Model\Payment;
 use Sylius\Component\Core\Model\PaymentInterface;
 use Sylius\Component\Core\Model\PaymentMethodInterface;
 use Sylius\Component\Currency\Model\CurrencyInterface;
@@ -22,6 +25,7 @@ use Sylius\Component\Locale\Model\LocaleInterface;
 use Sylius\Component\Payment\Factory\PaymentRequestFactoryInterface;
 use Sylius\Component\Payment\Model\GatewayConfigInterface;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
+use Sylius\Component\Payment\PaymentTransitions;
 use Sylius\Component\Payment\Repository\PaymentRequestRepositoryInterface;
 use Sylius\Resource\Factory\FactoryInterface;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
@@ -280,6 +284,49 @@ abstract class IntegrationTestCase extends WebTestCase
         self::assertInstanceOf(PaymentInterface::class, $reloaded);
 
         return $reloaded;
+    }
+
+    /**
+     * Writes the payment the way a concurrent notification would, behind the back of the entity manager.
+     */
+    protected function storeInAnotherProcess(PaymentInterface $stale, string $state, ?string $completedOrderId = null, ?string $externalRefundRemoteOutId = null): void
+    {
+        $stored = new Payment();
+        $stored->setDetails($stale->getDetails());
+        if (null !== $completedOrderId) {
+            $details = PaymentDetails::of($stored);
+            $details->recordOrderStatus($completedOrderId, 'SUCCESS');
+            $details->setCompletedOrderId($completedOrderId);
+            $details->save();
+        }
+        if (null !== $externalRefundRemoteOutId) {
+            $details = PaymentDetails::of($stored);
+            $details->recordExternalRefund($externalRefundRemoteOutId, RefundCreated::STATUS_DONE, (int) $stale->getAmount(), (string) $stale->getCurrencyCode());
+            $details->save();
+        }
+
+        $this->em()->getConnection()->update(
+            $this->em()->getClassMetadata($stale::class)->getTableName(),
+            ['state' => $state, 'details' => json_encode($stored->getDetails(), JSON_THROW_ON_ERROR)],
+            ['id' => $stale->getId()],
+        );
+    }
+
+    protected function applyStaleTransition(PaymentInterface $stale, string $transition): void
+    {
+        $stateMachine = self::service(StateMachineInterface::class, 'sylius_abstraction.state_machine');
+
+        $stateMachine->apply($stale, PaymentTransitions::GRAPH, $transition);
+        $this->em()->flush();
+    }
+
+    // DBAL, because the entity manager is closed after the failed transaction.
+    protected function storedState(PaymentInterface $payment): mixed
+    {
+        return $this->em()->getConnection()->fetchOne(
+            'SELECT state FROM ' . $this->em()->getClassMetadata($payment::class)->getTableName() . ' WHERE id = ?',
+            [$payment->getId()],
+        );
     }
 
     protected function details(PaymentInterface $payment): PaymentDetails
