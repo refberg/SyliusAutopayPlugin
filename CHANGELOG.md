@@ -61,5 +61,13 @@ deprecations are added in 1.x releases, and deprecated code is removed in 2.0.
   Autopay sends the elements in another order, so every status answer was rejected as having an invalid hash.
 - A refund requested again with the same `MessageID` (Autopay answers `MESSAGE_ID_NOT_UNIQUE`) is no longer recorded as
   canceled; its status is read from `outDetails/v2`.
+- Cancelling an Autopay payment in Sylius while an Autopay notification changes the same payment no longer overwrites
+  the state written by the notification (e.g. a paid payment saved as `cancelled`, with no Autopay
+  transaction cancelled and no warning). The transition fails with `Doctrine\ORM\OptimisticLockException` (HTTP 409 in
+  the API) and nothing is saved. `sylius:cancel-unpaid-orders` stops on this exception; some orders of its batch
+  cancelled before the conflict may already be saved, the others (including the conflicting order) are not, and the
+  next run finishes them. A paid payment (ITN `SUCCESS`) protects the order from that run.
+  A refund in Sylius racing the ISTN of a full refund made in the Autopay panel may now fail the same way (HTTP 409)
+  instead of completing without calling Autopay; the payment stays `refunded` either way.
 
 ### Removed

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Refberg\SyliusAutopayPlugin\Integration;
 
+use Doctrine\ORM\OptimisticLockException;
 use Sylius\Abstraction\StateMachine\StateMachineInterface;
 use Sylius\Component\Core\Model\PaymentInterface;
 use Sylius\Component\Payment\Model\PaymentRequestInterface;
@@ -72,6 +73,25 @@ final class RefundNotificationTest extends IntegrationTestCase
         self::assertCount(1, $requests);
         self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $requests[0]->getState());
         self::assertTrue(self::at($requests[0]->getResponseData(), 'covered_by_autopay_panel_refunds'));
+    }
+
+    public function test_admin_refund_racing_a_panel_refund_istn_does_not_overwrite_the_payment(): void
+    {
+        $payment = $this->paidPayment();
+        $stale = $this->reloadPayment($payment);
+        // Only the narrow window: the ISTN is stored after the listener looked for an existing refund request.
+        $this->storeInAnotherProcess($stale, PaymentInterface::STATE_REFUNDED, externalRefundRemoteOutId: 'ZWTR_1');
+
+        try {
+            $this->applyStaleTransition($stale, PaymentTransitions::TRANSITION_REFUND);
+            self::fail('The stale refund transition was saved.');
+        } catch (OptimisticLockException) {
+        }
+
+        self::assertSame(PaymentInterface::STATE_REFUNDED, $this->storedState($stale));
+        self::assertSame([], $this->autopay->requests('POST', '#transactionRefund$#'));
+        // The refund request a real ISTN completes is not recreated here: none may come from the stale transition.
+        self::assertSame([], $this->paymentRequests(PaymentRequestInterface::ACTION_REFUND));
     }
 
     public function test_partial_panel_refund_is_recorded_and_an_admin_refund_asks_for_the_rest(): void

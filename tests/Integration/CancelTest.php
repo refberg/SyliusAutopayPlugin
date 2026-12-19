@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Refberg\SyliusAutopayPlugin\Integration;
 
+use Doctrine\ORM\OptimisticLockException;
 use Refberg\SyliusAutopayPlugin\Payment\PaymentDetails;
 use Sylius\Abstraction\StateMachine\StateMachineInterface;
 use Sylius\Component\Core\Model\PaymentInterface;
@@ -57,6 +58,26 @@ final class CancelTest extends IntegrationTestCase
         self::assertSame('cancelled', $payment->getState());
         $types = array_map(static fn (array $warning): mixed => $warning['type'] ?? null, PaymentDetails::of($payment)->warnings());
         self::assertSame([PaymentDetails::WARNING_LATE_PAYMENT], $types);
+    }
+
+    public function test_cancel_in_sylius_racing_a_success_itn_does_not_overwrite_the_payment(): void
+    {
+        $payment = $this->createPlacedOrder();
+        $this->payInShop();
+        $orderId = $this->autopay->lastOrderId();
+        $stale = $this->reloadPayment($payment);
+        $this->autopay->setStatus($orderId, 'SUCCESS');
+        $this->storeInAnotherProcess($stale, PaymentInterface::STATE_COMPLETED, $orderId);
+
+        try {
+            $this->applyStaleTransition($stale, PaymentTransitions::TRANSITION_CANCEL);
+            self::fail('The stale cancel transition was saved.');
+        } catch (OptimisticLockException) {
+        }
+
+        self::assertSame(PaymentInterface::STATE_COMPLETED, $this->storedState($stale));
+        self::assertSame([], $this->autopay->cancelRequests());
+        self::assertSame([], $this->paymentRequests(PaymentRequestInterface::ACTION_CANCEL));
     }
 
     public function test_transaction_of_another_autopay_service_is_only_flagged(): void

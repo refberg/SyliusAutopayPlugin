@@ -303,6 +303,12 @@ again with the same `MessageID`, which Autopay never refunds twice. If Autopay r
 `refunded`, so refund the money manually in the Autopay panel. A canceled refund that Autopay makes after all (for
 example after its support re-runs it) is recorded as done from the ISTN or the status check.
 
+If an Autopay notification changed the payment state after the payment was loaded (for example the ISTN of a full
+refund made in the Autopay panel), the state written by the notification is kept: the refund either completes without
+calling Autopay, because the notification already recorded the refund, or fails with
+`Doctrine\ORM\OptimisticLockException` (HTTP 409 in the API, an error page in the admin panel) without saving anything;
+reload the page and check the payment again.
+
 ### Refunds made in the Autopay panel
 
 With ISTN enabled, a refund of the paid transaction that Sylius did not request is recorded in the payment details as
@@ -321,6 +327,13 @@ transaction of that payment that may still be paid (`transactionCancel`). If Aut
 already paid, the cancel payment request is marked as failed and an error is logged; the later ITN records the `payment_completed_after_failure` warning and the payment is not completed.
 Refund it in the Autopay panel. Transactions of another Autopay service (started before the customer switched methods)
 cannot be cancelled with the current credentials; they get the `transaction_not_cancelled_at_autopay` warning.
+
+If an Autopay notification changed the payment state after the payment was loaded (for example an ITN `SUCCESS`), the
+cancellation fails with `Doctrine\ORM\OptimisticLockException` (HTTP 409 in the API, an error page in the admin panel)
+and nothing is saved, so for example a paid payment is not overwritten as cancelled; reload the page and decide again
+(for example refund the payment). The `sylius:cancel-unpaid-orders` command stops on this exception; some orders of the
+current batch cancelled before it may already be saved, the others (including the conflicting order) are not, and the
+next run finishes them. A paid payment (ITN `SUCCESS`) protects the order from that run.
 
 ## Limitations
 
