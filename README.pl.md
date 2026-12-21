@@ -24,19 +24,28 @@ Nie korzysta z Payum.
 Poza zakresem: wybór kanału płatności (bramki) w sklepie, BLIK level 0, karty i płatności cykliczne,
 zwroty częściowe zlecane z Syliusa.
 
-Plugin opiera się na zachowaniu Autopay, które częściowo nie jest jeszcze potwierdzone; fakty, założenia (A1–A5)
-i sposób ich sprawdzenia opisuje [docs/autopay.md](docs/autopay.md).
+Plugin opiera się na zachowaniu Autopay, które częściowo nie jest jeszcze potwierdzone; zob.
+[Założenia jeszcze niepotwierdzone w środowisku testowym Autopay](#założenia-jeszcze-niepotwierdzone-w-środowisku-testowym-autopay).
+Fakty, założenia (A1–A5) i sposób ich sprawdzenia opisuje [docs/autopay.md](docs/autopay.md).
 
 ## Wymagania
 
 | Sylius  | PHP     | Symfony                                   |
 |---------|---------|-------------------------------------------|
-| 2.2.15+ | 8.2–8.4 | 6.4, 7.4                                  |
-| 2.3.5+  | 8.3–8.5 | 6.4, 7.4, 8.x (8.x wymaga PHP 8.4+)       |
+| 2.2.12+ | 8.2–8.4 | 6.4, 7.4                                  |
+| 2.3.2+  | 8.3–8.5 | 6.4, 7.4, 8.x (8.x wymaga PHP 8.4+)       |
+
+Plugin wymaga Syliusa 2.2.12+ lub 2.3.2+, bo wcześniejsze wydania mają błędy Syliusa w przepływie płatności: przed
+2.2.12 i 2.3.2 ponowna płatność w sklepie tą samą metodą po dwóch nieudanych żądaniach płatności może skończyć się
+błędem HTTP 500 (`NonUniqueResultException` w Syliusie); przed 2.2.10 Sylius nie deklaruje konfliktu
+z `doctrine/orm` 3.7+, z którym anulowanie żądania płatności kończy się błędem; a przed 2.2.9 Shop API przyjmuje akcję
+`refund` żądania płatności. Używaj najnowszego wydania 2.2.x lub 2.3.x: starsze wydania mają znane podatności
+(Composer odmawia ich instalacji, jeśli nie wyłączysz blokady bezpieczeństwa).
 
 API Platform 5.1 nie jest jeszcze obsługiwane: z Syliusem 2.3.5 alias API Platform
 `ApiPlatform\Metadata\UriVariablesFromIriInterface` wskazuje klasę Syliusa, która nie implementuje tego interfejsu,
-dlatego plugin deklaruje `conflict` z `api-platform/symfony` 5.1+.
+a z Syliusem 2.3.6 dzieje się to samo, gdy `api-platform/metadata` 5.1 jest zainstalowane z `api-platform/symfony` 5.0.
+Dlatego plugin deklaruje `conflict` z `api-platform/metadata` 5.1+, którego wymaga każdy komponent API Platform 5.1.
 
 Sklep (`SyliusShopBundle`), panel administracyjny (`SyliusAdminBundle`) i Twig Hooks są opcjonalne, więc plugin
 działa też w aplikacjach udostępniających tylko API.
@@ -49,10 +58,11 @@ zwroty z Syliusa nie trafiają do Autopay i trzeba je wykonać w panelu Autopay.
 
 ## Instalacja
 
-1. Zainstaluj pakiet:
+1. Dodaj repozytorium GitHuba (wersja 0.9 nie jest opublikowana w Packagist) i zainstaluj pakiet:
 
    ```bash
-   composer require refberg/sylius-autopay-plugin
+   composer config repositories.refberg-sylius-autopay-plugin vcs https://github.com/refberg/SyliusAutopayPlugin
+   composer require refberg/sylius-autopay-plugin:^0.9
    ```
 
 2. Zarejestruj bundle w `config/bundles.php`, jeśli nie zrobił tego Symfony Flex:
@@ -249,7 +259,8 @@ niedostępny (timeout, HTTP 5xx), zwrot zostaje w stanie `REQUESTING`, a `refber
 ponownie z tym samym `MessageID`, którego Autopay nigdy nie realizuje dwa razy. Jeśli Autopay odrzuci zwrot albo zwrot nie
 uda się później (ISTN `FAILURE` albo status `CANCELED_*`), plugin zapisuje go jako anulowany i loguje błąd; płatność
 pozostaje `refunded` – zwróć pieniądze ręcznie w panelu Autopay. Anulowany zwrot, który Autopay jednak zrealizuje
-(np. po ponowieniu przez support), zostaje zapisany jako zrealizowany z ISTN albo sprawdzenia statusu.
+(np. po ponowieniu przez support), zostaje zapisany jako zrealizowany tylko z jego ISTN `SUCCESS`;
+`refberg:autopay:refresh-refunds` nie odczytuje ponownie statusu anulowanego zwrotu.
 
 Jeśli powiadomienie Autopay zmieniło stan płatności po jej wczytaniu (np. ISTN pełnego zwrotu zleconego w panelu
 Autopay), stan zapisany przez powiadomienie zostaje: zwrot albo kończy się bez wywołania Autopay, bo powiadomienie już
@@ -295,6 +306,29 @@ dokończy. Przed tym uruchomieniem chroni zamówienie opłacona płatność (ITN
 - Modele, w których Autopay dolicza prowizję do kwoty transakcji, nie są obsługiwane.
 - Płatność, której metodę po przekierowaniu zmieniono na metodę spoza Autopay i którą potem anulowano w Syliusie,
   nie jest anulowana w Autopay; sprawdź starą transakcję w panelu Autopay.
+
+## Założenia jeszcze niepotwierdzone w środowisku testowym Autopay
+
+Potwierdzone w środowisku testowym Autopay 2026-12-21: rozpoczęcie transakcji, odczyt statusu transakcji, płatność
+domknięta przez ITN (przez publiczny sklep), opłacenie starej transakcji po zmianie metody płatności przez klienta (A5),
+`transactionCancel`, zwroty przez API ze statusem świeżo zleconego zwrotu z `outDetails/v2` oraz odrzucenie
+powtórzonego `MessageID` z błędem `MESSAGE_ID_NOT_UNIQUE`. Zwrot z panelu administracyjnego, który Autopay odrzucił
+(`EXTERNAL_REFUND_ERROR`, bo saldo serwisu, które nie obejmuje prowizji Autopay, było niższe niż kwota zwrotu), został
+zapisany jako anulowany z błędem w logu, a płatność została `refunded`. Niepotwierdzone pozostają:
+
+- Nie dotarł żaden ISTN, więc podpis odpowiedzi na ISTN (A2), dostarczanie ISTN-ów na adres ITN (A3), mapowanie
+  `transferStatus` na status zwrotu i zapisywanie zwrotów zrobionych w panelu Autopay są pokryte tylko testami
+  z fałszywym API. Bez ISTN status zwrotów zleconych z Syliusa odczytuje `refberg:autopay:refresh-refunds`.
+- Nieudokumentowane nazwy błędów `WRONG_HASH` i `INVALID_SERVICE_ID` (A1). Zły klucz współdzielony lub identyfikator
+  serwisu dały HTTP 403 bez nazwy błędu, co plugin traktuje jako odrzucone dane dostępowe.
+- Końcowe statusy zwrotu z `outDetails/v2` (`DONE`, `CANCELED_*`) odczytywane przez `refberg:autopay:refresh-refunds`
+  i ich mapowanie (`DONE` widziany raz 2026-12-18, bezpośrednio w odpowiedzi API).
+- Zapis anulowanego zwrotu, który Autopay jednak wykonał (zależy od ISTN).
+- Anulowanej transakcji nie da się opłacić ze starego linku (opisane przez Autopay, niesprawdzone).
+
+Wersja 0.9 wychodzi przed 1.0 z powodu tych punktów. Do wersji 1.0 API i konfiguracja pluginu mogą się zmienić
+w wydaniu minor. Przed uruchomieniem produkcyjnym sprawdź płatności, notyfikacje, anulowania i zwroty na własnym koncie
+testowym Autopay i poproś Autopay o włączenie ISTN.
 
 ## Bezpieczeństwo
 

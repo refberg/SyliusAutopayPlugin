@@ -32,18 +32,28 @@ Out of scope: payment channel (gateway) selection in the shop, BLIK level 0, car
 partial refunds started from Sylius.
 
 The plugin relies on Autopay behaviour that is partly not confirmed yet; see
-[docs/autopay.md](docs/autopay.md) for the facts, the assumptions (A1–A5) and how to check them.
+[Assumptions not yet confirmed in the Autopay test environment](#assumptions-not-yet-confirmed-in-the-autopay-test-environment)
+and [docs/autopay.md](docs/autopay.md) for the facts, the assumptions (A1–A5) and how to check them.
 
 ## Requirements
 
 | Sylius  | PHP     | Symfony                            |
 |---------|---------|------------------------------------|
-| 2.2.15+ | 8.2–8.4 | 6.4, 7.4                           |
-| 2.3.5+  | 8.3–8.5 | 6.4, 7.4, 8.x (8.x needs PHP 8.4+) |
+| 2.2.12+ | 8.2–8.4 | 6.4, 7.4                           |
+| 2.3.2+  | 8.3–8.5 | 6.4, 7.4, 8.x (8.x needs PHP 8.4+) |
+
+The plugin requires Sylius 2.2.12+ or 2.3.2+ because earlier releases have Sylius bugs in the payment flow: before
+2.2.12 and 2.3.2, paying again in the shop with the same payment method after two unsuccessful payment requests can
+fail with HTTP 500 (`NonUniqueResultException` in Sylius); before 2.2.10, Sylius does not declare a conflict with
+`doctrine/orm` 3.7+, with which cancelling a payment request fails; and before 2.2.9, the Shop API accepts the
+`refund` payment request action. Use the latest 2.2.x or 2.3.x release: older releases have known security
+vulnerabilities (Composer refuses to install them unless you disable its security blocking).
 
 API Platform 5.1 is not supported yet: with Sylius 2.3.5, the API Platform alias
 `ApiPlatform\Metadata\UriVariablesFromIriInterface` points to a Sylius class that does not implement that interface,
-so the plugin declares a `conflict` with `api-platform/symfony` 5.1+.
+and with Sylius 2.3.6 the same happens when `api-platform/metadata` 5.1 is installed with `api-platform/symfony` 5.0.
+The plugin therefore declares a `conflict` with `api-platform/metadata` 5.1+, which every API Platform 5.1 component
+requires.
 
 The Sylius shop (`SyliusShopBundle`), the admin panel (`SyliusAdminBundle`) and Twig Hooks are optional, so the plugin
 also works in API-only applications.
@@ -56,10 +66,11 @@ refunds made in Sylius are not sent to Autopay and have to be made in the Autopa
 
 ## Installation
 
-1. Install the package:
+1. Add the GitHub repository (version 0.9 is not published on Packagist) and install the package:
 
    ```bash
-   composer require refberg/sylius-autopay-plugin
+   composer config repositories.refberg-sylius-autopay-plugin vcs https://github.com/refberg/SyliusAutopayPlugin
+   composer require refberg/sylius-autopay-plugin:^0.9
    ```
 
 2. Register the bundle in `config/bundles.php`, if Symfony Flex did not do it:
@@ -301,7 +312,8 @@ cannot be reached (timeout, HTTP 5xx), the refund stays `REQUESTING` and `refber
 again with the same `MessageID`, which Autopay never refunds twice. If Autopay refuses the refund, or it fails later
 (ISTN `FAILURE` or `CANCELED_*` status), the plugin records it as canceled and logs an error; the payment stays
 `refunded`, so refund the money manually in the Autopay panel. A canceled refund that Autopay makes after all (for
-example after its support re-runs it) is recorded as done from the ISTN or the status check.
+example after its support re-runs it) is recorded as done only from its ISTN `SUCCESS`;
+`refberg:autopay:refresh-refunds` does not read the status of a canceled refund again.
 
 If an Autopay notification changed the payment state after the payment was loaded (for example the ISTN of a full
 refund made in the Autopay panel), the state written by the notification is kept: the refund either completes without
@@ -347,6 +359,31 @@ next run finishes them. A paid payment (ITN `SUCCESS`) protects the order from t
 - Models in which Autopay adds its commission to the transaction amount are not supported.
 - A payment whose method was changed after the redirect to a method outside Autopay and that is then cancelled in Sylius
   is not cancelled at Autopay; check the old transaction in the Autopay panel.
+
+## Assumptions not yet confirmed in the Autopay test environment
+
+Confirmed in the Autopay test environment on 2026-12-21: starting a transaction, the transaction status read, a
+payment completed by its ITN (through a public shop), payment of an old transaction after the customer switched the
+payment method (A5), `transactionCancel`, refunds through the API with the status of a just requested refund from
+`outDetails/v2`, and a repeated `MessageID` refused with `MESSAGE_ID_NOT_UNIQUE`. A refund from the admin panel that
+Autopay refused (`EXTERNAL_REFUND_ERROR`, because the service balance, which does not include the Autopay commission,
+was lower than the refund amount) was recorded as canceled with an error in the log, and the payment stayed
+`refunded`. These points are not confirmed yet:
+
+- No ISTN was received, so the ISTN answer signature (A2), delivery of ISTNs to the ITN address (A3), the mapping of
+  `transferStatus` to the refund status and the recording of refunds made in the Autopay panel are covered by
+  tests against the fake API only. Without ISTN, `refberg:autopay:refresh-refunds` reads the status of refunds
+  requested by Sylius.
+- The undocumented error names `WRONG_HASH` and `INVALID_SERVICE_ID` (A1). A wrong shared key or service ID gave
+  HTTP 403 without an error name, which the plugin treats as rejected credentials.
+- The final refund statuses of `outDetails/v2` (`DONE`, `CANCELED_*`) read by `refberg:autopay:refresh-refunds` and
+  their mapping (`DONE` was seen once on 2026-12-18, directly in the API answer).
+- Recording a canceled refund that Autopay makes after all (it depends on the ISTN).
+- A cancelled transaction cannot be paid on the old link (documented by Autopay, not tried).
+
+Version 0.9 is released before 1.0 because of these points. Until 1.0, the plugin API and configuration may change in
+a minor release. Before going to production, test payments, notifications, cancellations and refunds on your own
+Autopay test account, and ask Autopay to enable ISTN.
 
 ## Security notes
 
