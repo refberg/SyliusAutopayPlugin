@@ -58,11 +58,10 @@ zwroty z Syliusa nie trafiają do Autopay i trzeba je wykonać w panelu Autopay.
 
 ## Instalacja
 
-1. Dodaj repozytorium GitHuba (wersja 0.9 nie jest opublikowana w Packagist) i zainstaluj pakiet:
+1. Zainstaluj pakiet:
 
    ```bash
-   composer config repositories.refberg-sylius-autopay-plugin vcs https://github.com/refberg/SyliusAutopayPlugin
-   composer require refberg/sylius-autopay-plugin:^0.9
+   composer require refberg/sylius-autopay-plugin
    ```
 
 2. Zarejestruj bundle w `config/bundles.php`, jeśli nie zrobił tego Symfony Flex:
@@ -118,9 +117,11 @@ Autopay wysyła ITN na adres ustawiony dla identyfikatora serwisu, a nie na adre
 Przekaż Autopay adres `https://<twój-sklep>/payment-methods/<KOD_METODY_PŁATNOŚCI>`; widać go na stronie edycji
 metody płatności. Domena musi mieć publicznie zaufany certyfikat z pełnym łańcuchem i TLS 1.2 lub 1.3.
 
-Poproś Autopay także o włączenie **ISTN** (powiadomień o rozliczeniach i zwrotach, najlepiej ze wszystkimi statusami)
-na ten sam adres. Dzięki ISTN plugin od razu poznaje wynik zwrotów i widzi zwroty zrobione w panelu Autopay.
-Domyślnie ISTN jest wyłączone.
+**ISTN** (powiadomienia o rozliczeniach i zwrotach) jest opcjonalne i domyślnie wyłączone; Autopay włącza je na prośbę
+sprzedawcy. Poproś Autopay o jego włączenie (najlepiej ze wszystkimi statusami) na ten sam adres. Dzięki ISTN plugin
+od razu poznaje wynik zwrotów i widzi zwroty zrobione w panelu Autopay. Bez ISTN status zwrotów zleconych z Syliusa
+aktualizuje polecenie `bin/console refberg:autopay:refresh-refunds` (zob. [Instalacja](#instalacja)), a zwroty zrobione
+w panelu Autopay nie trafiają do Syliusa.
 
 ### Parametry kontenera
 
@@ -314,21 +315,23 @@ domknięta przez ITN (przez publiczny sklep), opłacenie starej transakcji po zm
 `transactionCancel`, zwroty przez API ze statusem świeżo zleconego zwrotu z `outDetails/v2` oraz odrzucenie
 powtórzonego `MessageID` z błędem `MESSAGE_ID_NOT_UNIQUE`. Zwrot z panelu administracyjnego, który Autopay odrzucił
 (`EXTERNAL_REFUND_ERROR`, bo saldo serwisu, które nie obejmuje prowizji Autopay, było niższe niż kwota zwrotu), został
-zapisany jako anulowany z błędem w logu, a płatność została `refunded`. Niepotwierdzone pozostają:
+zapisany jako anulowany z błędem w logu, a płatność została `refunded`. 2026-12-22 status zwrotu zleconego przez API
+został odczytany z `outDetails/v2`: w toku zaraz po zleceniu, `DONE` po 10 sekundach. Tego samego dnia w publicznym
+sklepie demo zwrot z Syliusa został zapisany jako `PENDING`, a `refberg:autopay:refresh-refunds` 25 sekund później
+zmienił go na `DONE`. Niepotwierdzone pozostają:
 
 - Nie dotarł żaden ISTN, więc podpis odpowiedzi na ISTN (A2), dostarczanie ISTN-ów na adres ITN (A3), mapowanie
   `transferStatus` na status zwrotu i zapisywanie zwrotów zrobionych w panelu Autopay są pokryte tylko testami
   z fałszywym API. Bez ISTN status zwrotów zleconych z Syliusa odczytuje `refberg:autopay:refresh-refunds`.
 - Nieudokumentowane nazwy błędów `WRONG_HASH` i `INVALID_SERVICE_ID` (A1). Zły klucz współdzielony lub identyfikator
   serwisu dały HTTP 403 bez nazwy błędu, co plugin traktuje jako odrzucone dane dostępowe.
-- Końcowe statusy zwrotu z `outDetails/v2` (`DONE`, `CANCELED_*`) odczytywane przez `refberg:autopay:refresh-refunds`
-  i ich mapowanie (`DONE` widziany raz 2026-12-18, bezpośrednio w odpowiedzi API).
+- Statusy niepowodzenia z `outDetails/v2` (`CANCELED_*`) i ich mapowanie.
 - Zapis anulowanego zwrotu, który Autopay jednak wykonał (zależy od ISTN).
 - Anulowanej transakcji nie da się opłacić ze starego linku (opisane przez Autopay, niesprawdzone).
 
-Wersja 0.9 wychodzi przed 1.0 z powodu tych punktów. Do wersji 1.0 API i konfiguracja pluginu mogą się zmienić
-w wydaniu minor. Przed uruchomieniem produkcyjnym sprawdź płatności, notyfikacje, anulowania i zwroty na własnym koncie
-testowym Autopay i poproś Autopay o włączenie ISTN.
+Wersja 1.0.0 wychodzi z tymi otwartymi punktami; ISTN jest opcjonalne (zob. [Konfiguracja](#konfiguracja)). Plugin
+stosuje [Semantic Versioning](https://semver.org). Przed uruchomieniem produkcyjnym sprawdź płatności, notyfikacje,
+anulowania i zwroty na własnym koncie testowym Autopay, a także ISTN, jeśli Autopay włączył je dla Twojego serwisu.
 
 ## Bezpieczeństwo
 

@@ -9,8 +9,10 @@ What the documentation does not state, or what was not checked in the Autopay te
 
 Status on 2026-12-21 (`main` at `fa0ca53`, test environment, partly through the public demo shop): A4 and A5 are
 confirmed, A1 is confirmed for the status read that ITNs trigger, A2 and A3 are not confirmed (no ISTN was received).
-Before release 1.0.0, confirm A2 and A3 (and the A1 error names, if Autopay can trigger them) in the Autopay test
-environment and update this page.
+The refund status read was checked on 2026-12-22 (see [Refunds](#refunds)).
+Release 1.0.0 ships with A2 and A3 open, because ISTN is optional
+(see [ISTN](#istn-settlement-and-refund-notifications)); confirm them (and the A1 error names, if Autopay can trigger
+them) when Autopay enables ISTN and update this page.
 
 ## Hosts
 
@@ -123,7 +125,13 @@ method=TRANSACTION_REFUND, hash`; answer `serviceId, messageId, status, remoteOu
 `serviceId|messageId|status|remoteOutId`). `DONE` is final; `CANCELED_NO_FUNDS_ON_BALANCE`,
 `CANCELED_AMOUNT_EXCEEDS_TRANSACTION` and `CANCELED_MANUALLY_BY_SERVICES` are final failures; `NEW`,
 `WAITING_FOR_TRANSFER_DATA`, `COMMISSIONS_CALCULATED`, `FAILED_ATTEMPT_OF_BALANCE_CHANGE` and `PROCESSING` are in progress.
-The `refberg:autopay:refresh-refunds` command reads it.
+The `refberg:autopay:refresh-refunds` command reads it. Checked on the test environment on 2026-12-22 with the API
+client: a refund of PLN 1.00 requested with `transactionRefund` was in progress right after the request (the plugin
+maps every status other than `DONE` and `CANCELED_*` to `PENDING`; the status name Autopay sent was not recorded) and
+`DONE` 10 seconds later, and the answer hash was verified with the shared key of the service. An unknown `MessageID`
+gives HTTP 200 with `TRANSACTION_NOT_FOUND`, which the plugin treats as a failed status read. On the same day, in the
+public demo shop, a refund of PLN 22.17 from Sylius was recorded as `PENDING`, and the command run 25 seconds later
+changed it to `DONE`.
 
 ### ISTN (settlement and refund notifications)
 
@@ -137,6 +145,10 @@ The plugin maps `SUCCESS` to `DONE`, `FAILURE` to `CANCELED` and `PENDING` to `P
 is found by its `MessageID`; any other refund of the paid `OrderID` is recorded as external (made in the panel) and,
 once done refunds cover the payment, the payment is moved to `refunded`. ISTNs about settlements are confirmed and
 ignored.
+
+ISTN is optional: Autopay enables it on the merchant's request. Without ISTN, the status of refunds requested from
+Sylius is updated by `refberg:autopay:refresh-refunds` (for example from cron), and refunds made in the Autopay panel
+do not reach Sylius.
 
 - **A2** – The ISTN answer is signed with `serviceID|remoteOutID|confirmation` (the documentation shows the structure
   only). Not confirmed: no ISTN was received on 2026-12-21 (see A3).

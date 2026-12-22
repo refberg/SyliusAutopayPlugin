@@ -66,11 +66,10 @@ refunds made in Sylius are not sent to Autopay and have to be made in the Autopa
 
 ## Installation
 
-1. Add the GitHub repository (version 0.9 is not published on Packagist) and install the package:
+1. Install the package:
 
    ```bash
-   composer config repositories.refberg-sylius-autopay-plugin vcs https://github.com/refberg/SyliusAutopayPlugin
-   composer require refberg/sylius-autopay-plugin:^0.9
+   composer require refberg/sylius-autopay-plugin
    ```
 
 2. Register the bundle in `config/bundles.php`, if Symfony Flex did not do it:
@@ -127,9 +126,11 @@ Autopay sends ITNs to the address configured for the service ID, not to an addre
 Give Autopay the address `https://<your-shop>/payment-methods/<PAYMENT_METHOD_CODE>`; the edit page of the payment
 method shows it. The domain needs a publicly trusted certificate with the full chain and TLS 1.2 or 1.3.
 
-Ask Autopay to also enable **ISTN** (settlement and refund notifications, with all statuses if possible) and to send
-them to the same address. With ISTN the plugin learns the result of refunds right away and sees refunds made in the
-Autopay panel. ISTN is off by default.
+**ISTN** (settlement and refund notifications) is optional and off by default; Autopay enables it on the merchant's
+request. Ask Autopay to enable it (with all statuses if possible) and to send it to the same address. With ISTN the
+plugin learns the result of refunds right away and sees refunds made in the Autopay panel. Without ISTN, the status of
+refunds requested from Sylius is updated by `bin/console refberg:autopay:refresh-refunds` (see
+[Installation](#installation)), and refunds made in the Autopay panel do not reach Sylius.
 
 ### Container parameters
 
@@ -368,7 +369,10 @@ payment method (A5), `transactionCancel`, refunds through the API with the statu
 `outDetails/v2`, and a repeated `MessageID` refused with `MESSAGE_ID_NOT_UNIQUE`. A refund from the admin panel that
 Autopay refused (`EXTERNAL_REFUND_ERROR`, because the service balance, which does not include the Autopay commission,
 was lower than the refund amount) was recorded as canceled with an error in the log, and the payment stayed
-`refunded`. These points are not confirmed yet:
+`refunded`. On 2026-12-22 the status of a refund requested through the API was read from `outDetails/v2`: in progress
+right after the request, `DONE` 10 seconds later. On the same day, in the public demo shop, a refund from Sylius was
+recorded as `PENDING` and `refberg:autopay:refresh-refunds` changed it to `DONE` 25 seconds later. These points are not
+confirmed yet:
 
 - No ISTN was received, so the ISTN answer signature (A2), delivery of ISTNs to the ITN address (A3), the mapping of
   `transferStatus` to the refund status and the recording of refunds made in the Autopay panel are covered by
@@ -376,14 +380,13 @@ was lower than the refund amount) was recorded as canceled with an error in the 
   requested by Sylius.
 - The undocumented error names `WRONG_HASH` and `INVALID_SERVICE_ID` (A1). A wrong shared key or service ID gave
   HTTP 403 without an error name, which the plugin treats as rejected credentials.
-- The final refund statuses of `outDetails/v2` (`DONE`, `CANCELED_*`) read by `refberg:autopay:refresh-refunds` and
-  their mapping (`DONE` was seen once on 2026-12-18, directly in the API answer).
+- The failure statuses of `outDetails/v2` (`CANCELED_*`) and their mapping.
 - Recording a canceled refund that Autopay makes after all (it depends on the ISTN).
 - A cancelled transaction cannot be paid on the old link (documented by Autopay, not tried).
 
-Version 0.9 is released before 1.0 because of these points. Until 1.0, the plugin API and configuration may change in
-a minor release. Before going to production, test payments, notifications, cancellations and refunds on your own
-Autopay test account, and ask Autopay to enable ISTN.
+Version 1.0.0 is released with these points open; ISTN is optional (see [Configuration](#configuration)). The plugin
+follows [Semantic Versioning](https://semver.org). Before going to production, test payments, notifications,
+cancellations and refunds on your own Autopay test account, and ISTN too if Autopay enabled it for your service.
 
 ## Security notes
 
