@@ -141,8 +141,9 @@ ignored.
 - **A2** – The ISTN answer is signed with `serviceID|remoteOutID|confirmation` (the documentation shows the structure
   only). Not confirmed: no ISTN was received on 2026-12-21 (see A3).
 - **A3** – Autopay can send ISTNs to the same address as ITNs (`/payment-methods/{code}`); otherwise ask Autopay to use it.
-  Not confirmed: no ISTN arrived in the 29 minutes after a refund requested through the API on 2026-12-21; the ISTN
-  address and whether ISTN is enabled for the test service were not checked.
+  Not confirmed: on 2026-12-21 and 2026-12-22 no ISTN arrived after refunds requested through the API and in the Autopay
+  panel (PLN 1.00 each, done by Autopay within seconds), although the ISTN address of the test service in the Autopay
+  panel was the ITN address. Setting the address is not enough: Autopay has to enable ISTN for the service.
 
 ## Cancellation
 
