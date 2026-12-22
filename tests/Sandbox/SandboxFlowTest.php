@@ -113,8 +113,8 @@ final class SandboxFlowTest extends TestCase
         }
 
         $messageId = bin2hex(random_bytes(16));
-        $first = $this->client->createRefund($this->credentials, $remoteId, 1, 'PLN', $messageId);
-        $second = $this->client->createRefund($this->credentials, $remoteId, 1, 'PLN', $messageId);
+        $first = $this->client->createRefund($this->credentials, $remoteId, 100, 'PLN', $messageId);
+        $second = $this->client->createRefund($this->credentials, $remoteId, 100, 'PLN', $messageId);
 
         self::assertSame($first->messageId, $second->messageId);
         self::assertContains($second->status, [RefundCreated::STATUS_PENDING, RefundCreated::STATUS_DONE]);

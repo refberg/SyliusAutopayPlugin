@@ -27,7 +27,7 @@
         "doctrine/orm": "^2.20 || ^3.3",
         "psr/log": "^3.0",
         "sylius/resource-bundle": "^1.12",
-        "sylius/sylius": "~2.2.15 || ^2.3.5",
+        "sylius/sylius": "~2.2.12 || ^2.3.2",
         "symfony/config": "^6.4 || ^7.4 || ^8.0",
         "symfony/console": "^6.4 || ^7.4 || ^8.0",
         "symfony/dependency-injection": "^6.4 || ^7.4 || ^8.0",
@@ -70,7 +70,7 @@
         "symfony/webpack-encore-bundle": "^2.2"
     },
     "conflict": {
-        "api-platform/symfony": ">=5.1"
+        "api-platform/metadata": ">=5.1"
     },
     "prefer-stable": true,
     "autoload": {

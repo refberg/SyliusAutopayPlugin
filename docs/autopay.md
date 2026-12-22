@@ -7,7 +7,12 @@ What the documentation does not state, or what was not checked in the Autopay te
 **assumption** with an ID (A1–A5). The same IDs mark the tests that depend on them, and
 `tests/Sandbox/SandboxFlowTest.php` checks what can be checked automatically.
 
-Before release 1.0.0, check every assumption in the Autopay test environment and update this page.
+Status on 2026-12-21 (`main` at `fa0ca53`, test environment, partly through the public demo shop): A4 and A5 are
+confirmed, A1 is confirmed for the status read that ITNs trigger, A2 and A3 are not confirmed (no ISTN was received).
+The refund status read was checked on 2026-12-22 (see [Refunds](#refunds)).
+Release 1.0.0 ships with A2 and A3 open, because ISTN is optional
+(see [ISTN](#istn-settlement-and-refund-notifications)); confirm them (and the A1 error names, if Autopay can trigger
+them) when Autopay enables ISTN and update this page.
 
 ## Hosts
 
@@ -31,6 +36,9 @@ maintained and only `description` is reliable.
 - **A1** – The plugin treats the error names `INVALID_HASH` (documented), `WRONG_HASH` and `INVALID_SERVICE_ID`
   (not documented), and HTTP 401/403 without an error name, as rejected credentials: an ITN that hits one is
   answered with HTTP 5xx, so Autopay repeats it after the merchant fixes the configuration.
+  Checked on the test environment on 2026-12-21: `transactionStatus` with a wrong shared key or a wrong service ID
+  answers HTTP 403 without an error name, which the plugin treats as rejected credentials. The error names
+  `WRONG_HASH` and `INVALID_SERVICE_ID` were not seen.
 
 ## Starting a transaction (pre-transaction)
 
@@ -87,6 +95,9 @@ message: 12 times every 3 minutes, 144 times every 10 minutes, 48 times every ho
 - In models where Autopay adds its commission to the amount, the ITN `amount` is higher than the started amount
   (`startAmount` holds the original). The plugin does not support these models: such a payment never completes.
 - The customer's return (`ReturnURL?ServiceID=...&OrderID=...&Hash=...`) is never treated as proof of payment.
+- Checked on the test environment on 2026-12-21 through the demo shop: the ITN of a transaction paid on the Autopay
+  test page was delivered, accepted and completed the payment after the status read; repeated ITNs of the same
+  `OrderID` left it unchanged.
 
 ## Refunds
 
@@ -114,7 +125,13 @@ method=TRANSACTION_REFUND, hash`; answer `serviceId, messageId, status, remoteOu
 `serviceId|messageId|status|remoteOutId`). `DONE` is final; `CANCELED_NO_FUNDS_ON_BALANCE`,
 `CANCELED_AMOUNT_EXCEEDS_TRANSACTION` and `CANCELED_MANUALLY_BY_SERVICES` are final failures; `NEW`,
 `WAITING_FOR_TRANSFER_DATA`, `COMMISSIONS_CALCULATED`, `FAILED_ATTEMPT_OF_BALANCE_CHANGE` and `PROCESSING` are in progress.
-The `refberg:autopay:refresh-refunds` command reads it.
+The `refberg:autopay:refresh-refunds` command reads it. Checked on the test environment on 2026-12-22 with the API
+client: a refund of PLN 1.00 requested with `transactionRefund` was in progress right after the request (the plugin
+maps every status other than `DONE` and `CANCELED_*` to `PENDING`; the status name Autopay sent was not recorded) and
+`DONE` 10 seconds later, and the answer hash was verified with the shared key of the service. An unknown `MessageID`
+gives HTTP 200 with `TRANSACTION_NOT_FOUND`, which the plugin treats as a failed status read. On the same day, in the
+public demo shop, a refund of PLN 22.17 from Sylius was recorded as `PENDING`, and the command run 25 seconds later
+changed it to `DONE`.
 
 ### ISTN (settlement and refund notifications)
 
@@ -129,9 +146,16 @@ is found by its `MessageID`; any other refund of the paid `OrderID` is recorded 
 once done refunds cover the payment, the payment is moved to `refunded`. ISTNs about settlements are confirmed and
 ignored.
 
+ISTN is optional: Autopay enables it on the merchant's request. Without ISTN, the status of refunds requested from
+Sylius is updated by `refberg:autopay:refresh-refunds` (for example from cron), and refunds made in the Autopay panel
+do not reach Sylius.
+
 - **A2** – The ISTN answer is signed with `serviceID|remoteOutID|confirmation` (the documentation shows the structure
-  only).
+  only). Not confirmed: no ISTN was received on 2026-12-21 (see A3).
 - **A3** – Autopay can send ISTNs to the same address as ITNs (`/payment-methods/{code}`); otherwise ask Autopay to use it.
+  Not confirmed: on 2026-12-21 and 2026-12-22 no ISTN arrived after refunds requested through the API and in the Autopay
+  panel (PLN 1.00 each, done by Autopay within seconds), although the ISTN address of the test service in the Autopay
+  panel was the ITN address. Setting the address is not enough: Autopay has to enable ISTN for the service.
 
 ## Cancellation
 
@@ -145,7 +169,9 @@ transaction with the same `OrderID` can be started, and Autopay sends an ITN wit
 
 - **A5** – A transaction started before the customer switched to another method in Sylius can still be paid on the
   Autopay page until `ValidityTime`. The plugin handles it (the ITN of the old transaction completes the payment and
-  restores the Autopay method); whether the Autopay page offers the payment in practice was not checked.
+  restores the Autopay method). Checked on the test environment on 2026-12-21 through the demo shop: after the switch
+  to bank transfer, the old Autopay link could still be paid, and its ITN completed the payment with the Autopay method
+  restored and the `paid_with_previous_payment_method` warning.
 
 ## Manual checks in the test environment
 
