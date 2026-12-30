@@ -168,6 +168,7 @@ return static function (ContainerConfigurator $container): void {
             service(NotificationParserInterface::class),
             service(PaymentSynchronizerInterface::class),
             service(TransactionCancellerInterface::class),
+            service(RefundSynchronizerInterface::class),
         ],
         RefundPaymentRequestHandler::class => [service(AutopayClientInterface::class)],
         CancelPaymentRequestHandler::class => [service(TransactionCancellerInterface::class)],
@@ -196,6 +197,8 @@ return static function (ContainerConfigurator $container): void {
             service(ExtOrderIdGeneratorInterface::class),
             service('sylius.repository.payment'),
             service(ConfirmationFactoryInterface::class),
+            service('doctrine.orm.entity_manager'),
+            param('sylius.model.payment.class'),
             service('logger')->ignoreOnInvalid(),
         ])
         ->tag('sylius.payment_request.payment_notify_provider')

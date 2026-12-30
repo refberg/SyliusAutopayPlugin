@@ -215,6 +215,48 @@ final class FakeAutopay
     }
 
     /**
+     * ISTN request body in the format the Autopay sandbox sent on 2026-12-30 for refunds requested through the API
+     * and made in the Autopay panel (A6): no isRefund, orderID and orderOutID, elements in the observed order.
+     */
+    public function observedRefundIstnBody(string $remoteId, string $remoteOutId, int $amount, string $status, string $sharedKey = self::SHARED_KEY, string $serviceId = self::SERVICE_ID, string $currency = 'PLN'): string
+    {
+        $success = 'SUCCESS' === $status;
+        $transaction = [
+            'remoteID' => $remoteId,
+            'remoteOutID' => $remoteOutId,
+            'amount' => sprintf('%d.%02d', intdiv($amount, 100), $amount % 100),
+            'currency' => $currency,
+            ...($success ? ['transferDate' => '20261230073151'] : []),
+            'transferStatus' => $status,
+            ...($success ? ['transferStatusDetails' => 'AUTHORIZED'] : []),
+            'title' => '/OPF/X///// ' . $remoteOutId . ' Zwrot za trans. o id ' . $remoteId,
+            'receiverBank' => 'GE_MONEY',
+            'receiverNRB' => '00000000000000000000000001',
+            'receiverName' => 'Jan Testowy',
+            ...($success ? ['senderBank' => 'ING', 'senderNRB' => '00000000000000000000000002'] : []),
+        ];
+
+        return self::itn($transaction, $sharedKey, $serviceId);
+    }
+
+    /**
+     * ISTN request body the Autopay sandbox sent on 2026-12-30 for a payout of the service balance: like a refund,
+     * but without remoteID.
+     */
+    public function observedPayoutIstnBody(string $remoteOutId, int $amount): string
+    {
+        return self::itn([
+            'remoteOutID' => $remoteOutId,
+            'amount' => sprintf('%d.%02d', intdiv($amount, 100), $amount % 100),
+            'currency' => 'PLN',
+            'transferDate' => '20261230115931',
+            'transferStatus' => 'SUCCESS',
+            'transferStatusDetails' => 'AUTHORIZED',
+            'title' => '/OPF/X//// ' . $remoteOutId . ' Wypłata z salda',
+        ]);
+    }
+
+    /**
      * Autopay no longer knows the refund, so reading its status fails.
      */
     public function forgetRefund(string $messageId): void

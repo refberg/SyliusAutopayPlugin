@@ -13,8 +13,8 @@ use Refberg\SyliusAutopayPlugin\Config\AutopayCredentials;
 use Sylius\Component\Payment\Model\PaymentInterface;
 
 /**
- * Reads the status of refunds in progress from the API (the refresh-refunds command), for services without ISTN
- * and as a fallback when an ISTN is missing. Refunds that never reached Autopay are requested again.
+ * Reads the status of refunds in progress from the API: for the refresh-refunds command and after an ISTN
+ * without OrderID that matches a refund requested by Sylius. Refunds that never reached Autopay are requested again.
  *
  * The Sylius payment is already "refunded": a canceled refund is only recorded and logged, the money
  * has to be returned manually.

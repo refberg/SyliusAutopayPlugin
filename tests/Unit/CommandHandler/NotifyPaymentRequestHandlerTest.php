@@ -18,6 +18,7 @@ use Refberg\SyliusAutopayPlugin\Payment\PaymentDetails;
 use Refberg\SyliusAutopayPlugin\Payment\PaymentLockerInterface;
 use Refberg\SyliusAutopayPlugin\Payment\PaymentStateApplierInterface;
 use Refberg\SyliusAutopayPlugin\Payment\PaymentSynchronizerInterface;
+use Refberg\SyliusAutopayPlugin\Payment\RefundSynchronizerInterface;
 use Refberg\SyliusAutopayPlugin\Payment\TransactionCancellerInterface;
 use Refberg\SyliusAutopayPlugin\Signature\SignatureVerifier;
 use Sylius\Bundle\PaymentBundle\Provider\PaymentRequestProviderInterface;
@@ -33,6 +34,8 @@ use Tests\Refberg\SyliusAutopayPlugin\Support\MemoryLogger;
 use Tests\Refberg\SyliusAutopayPlugin\Support\PaymentStateMachine;
 use function array_column;
 use function array_filter;
+use function array_keys;
+use function array_map;
 use function array_values;
 use function hash;
 use function in_array;
@@ -274,6 +277,158 @@ final class NotifyPaymentRequestHandlerTest extends TestCase
         self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $paymentRequest->getState());
     }
 
+    public function test_refund_istn_without_order_id_reads_the_matching_requested_refund_from_the_api(): void
+    {
+        $refundSynchronizer = self::createStub(RefundSynchronizerInterface::class);
+        $refundSynchronizer->method('synchronize')->willReturnCallback(static function (PaymentInterface $payment): int {
+            $details = PaymentDetails::of($payment);
+            $details->updateRefundStatus('M1', 'DONE');
+            $details->save();
+
+            return 1;
+        });
+        [$handler, $paymentRequest, $payment] = $this->handler(self::createStub(PaymentSynchronizerInterface::class), self::refundIstn('PENDING'), refundSynchronizer: $refundSynchronizer);
+        self::completeOrder($payment, 'PENDING');
+
+        $handler(new NotifyPaymentRequest(HandlerFixtures::HASH));
+
+        self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $paymentRequest->getState());
+        self::assertSame(['type' => Notification::TYPE_REFUND, 'order_id' => 'O1', 'refund' => 'M1', 'refund_status' => 'DONE'], $paymentRequest->getResponseData());
+        self::assertSame(
+            ['M1' => ['remote_id' => 'R1', 'status' => 'DONE', 'amount' => 1500, 'currency' => 'PLN', 'remote_out_id' => 'RF_1']],
+            PaymentDetails::of($payment)->refunds(),
+        );
+    }
+
+    public function test_refund_istn_without_order_id_that_matches_no_requested_refund_is_recorded_as_external(): void
+    {
+        $refundSynchronizer = self::createMock(RefundSynchronizerInterface::class);
+        $refundSynchronizer->expects(self::never())->method('synchronize');
+        [$handler, $paymentRequest, $payment] = $this->handler(self::createStub(PaymentSynchronizerInterface::class), self::refundIstn('SUCCESS'), refundSynchronizer: $refundSynchronizer);
+        self::completeOrder($payment);
+        $payment->setState(PaymentInterface::STATE_COMPLETED);
+
+        $handler(new NotifyPaymentRequest(HandlerFixtures::HASH));
+
+        self::assertSame(['type' => Notification::TYPE_REFUND, 'order_id' => 'O1', 'refund' => 'autopay-RF_1', 'refund_status' => 'DONE'], $paymentRequest->getResponseData());
+        self::assertSame(PaymentInterface::STATE_REFUNDED, $payment->getState());
+    }
+
+    /**
+     * @param array<string, string> $expectedStatuses
+     */
+    #[TestWith(['SUCCESS', '15.00', 'PLN', ['autopay-RF_1' => 'DONE']])]
+    #[TestWith(['FAILURE', '0.01', 'PLN', ['autopay-RF_1' => 'CANCELED']])]
+    #[TestWith(['SUCCESS', '15.01', 'PLN', []])]
+    #[TestWith(['SUCCESS', '0.00', 'PLN', []])]
+    #[TestWith(['SUCCESS', '15.00', 'EUR', []])]
+    public function test_panel_refund_is_recorded_only_within_the_amount_and_currency_of_the_payment(string $status, string $amount, string $currency, array $expectedStatuses): void
+    {
+        [$handler, , $payment] = $this->handler(self::createStub(PaymentSynchronizerInterface::class), self::refundIstn($status, amount: $amount, currency: $currency));
+        self::completeOrder($payment);
+
+        $handler(new NotifyPaymentRequest(HandlerFixtures::HASH));
+
+        self::assertSame($expectedStatuses, array_map(static fn (array $refund): mixed => $refund['status'] ?? null, PaymentDetails::of($payment)->refunds()));
+    }
+
+    public function test_canceled_requested_refund_takes_the_status_of_its_refund_istn_without_order_id(): void
+    {
+        $refundSynchronizer = self::createMock(RefundSynchronizerInterface::class);
+        $refundSynchronizer->expects(self::never())->method('synchronize');
+        [$handler, , $payment] = $this->handler(self::createStub(PaymentSynchronizerInterface::class), self::refundIstn('SUCCESS'), refundSynchronizer: $refundSynchronizer);
+        self::completeOrder($payment, 'CANCELED');
+        $details = PaymentDetails::of($payment);
+        $details->setRefundRemoteOutId('M1', 'RF_1');
+        $details->save();
+
+        $handler(new NotifyPaymentRequest(HandlerFixtures::HASH));
+
+        self::assertSame(['M1'], array_keys(PaymentDetails::of($payment)->refunds()));
+        self::assertSame('DONE', PaymentDetails::of($payment)->refunds()['M1']['status']);
+    }
+
+    #[TestWith(['SUCCESS', 'CANCELED', 'DONE', 'RF_1'])]
+    #[TestWith(['FAILURE', 'CANCELED', 'CANCELED', 'RF_1'])]
+    #[TestWith(['FAILURE', 'PENDING', 'PENDING', null])]
+    public function test_refund_istn_status_counts_only_when_the_api_reports_the_requested_refund_canceled(string $istnStatus, string $apiStatus, string $expectedStatus, ?string $expectedRemoteOutId): void
+    {
+        $refundSynchronizer = self::createStub(RefundSynchronizerInterface::class);
+        $refundSynchronizer->method('synchronize')->willReturnCallback(static function (PaymentInterface $payment) use ($apiStatus): int {
+            $details = PaymentDetails::of($payment);
+            $details->updateRefundStatus('M1', $apiStatus);
+            $details->save();
+
+            return 1;
+        });
+        [$handler, $paymentRequest, $payment] = $this->handler(self::createStub(PaymentSynchronizerInterface::class), self::refundIstn($istnStatus), refundSynchronizer: $refundSynchronizer);
+        self::completeOrder($payment, 'PENDING');
+
+        $handler(new NotifyPaymentRequest(HandlerFixtures::HASH));
+
+        self::assertSame(['type' => Notification::TYPE_REFUND, 'order_id' => 'O1', 'refund' => 'M1', 'refund_status' => $expectedStatus], $paymentRequest->getResponseData());
+        self::assertSame(['M1'], array_keys(PaymentDetails::of($payment)->refunds()));
+        self::assertSame($expectedRemoteOutId, PaymentDetails::of($payment)->refunds()['M1']['remote_out_id'] ?? null);
+    }
+
+    public function test_refund_istn_of_another_remote_id_is_rejected(): void
+    {
+        [$handler, $paymentRequest, $payment] = $this->handler(self::createStub(PaymentSynchronizerInterface::class), self::refundIstn('SUCCESS', 'R2'));
+        self::completeOrder($payment);
+
+        $handler(new NotifyPaymentRequest(HandlerFixtures::HASH));
+
+        self::assertSame(PaymentRequestInterface::STATE_FAILED, $paymentRequest->getState());
+        self::assertSame([], PaymentDetails::of($payment)->refunds());
+    }
+
+    #[TestWith([503])]
+    #[TestWith([401])]
+    public function test_refund_istn_rethrows_errors_worth_a_retry(int $httpStatus): void
+    {
+        $refundSynchronizer = self::createStub(RefundSynchronizerInterface::class);
+        $refundSynchronizer->method('synchronize')->willThrowException(new AutopayApiException('failed', $httpStatus));
+        [$handler, $paymentRequest, $payment] = $this->handler(self::createStub(PaymentSynchronizerInterface::class), self::refundIstn('SUCCESS'), refundSynchronizer: $refundSynchronizer);
+        self::completeOrder($payment, 'PENDING');
+
+        try {
+            $handler(new NotifyPaymentRequest(HandlerFixtures::HASH));
+            self::fail('Expected an exception.');
+        } catch (AutopayApiException) {
+            self::assertSame(PaymentRequestInterface::STATE_NEW, $paymentRequest->getState());
+        }
+    }
+
+    public function test_refund_istn_permanent_error_fails_the_request(): void
+    {
+        $refundSynchronizer = self::createStub(RefundSynchronizerInterface::class);
+        $refundSynchronizer->method('synchronize')->willThrowException(new AutopayApiException('not found', 404));
+        [$handler, $paymentRequest, $payment] = $this->handler(self::createStub(PaymentSynchronizerInterface::class), self::refundIstn('SUCCESS'), refundSynchronizer: $refundSynchronizer);
+        self::completeOrder($payment, 'PENDING');
+
+        $handler(new NotifyPaymentRequest(HandlerFixtures::HASH));
+
+        self::assertSame(PaymentRequestInterface::STATE_FAILED, $paymentRequest->getState());
+        self::assertSame(['error' => 'not found'], $paymentRequest->getResponseData());
+        self::assertSame(['M1'], array_keys(PaymentDetails::of($payment)->refunds()));
+    }
+
+    private static function refundIstn(string $status, string $remoteId = 'R1', string $amount = '15.00', string $currency = 'PLN'): string
+    {
+        return FakeAutopay::itn(['remoteID' => $remoteId, 'remoteOutID' => 'RF_1', 'amount' => $amount, 'currency' => $currency, 'transferStatus' => $status]);
+    }
+
+    private static function completeOrder(Payment $payment, ?string $requestedRefundStatus = null): void
+    {
+        $details = PaymentDetails::of($payment);
+        $details->recordOrderStatus('O1', 'SUCCESS');
+        $details->setCompletedOrderId('O1');
+        if (null !== $requestedRefundStatus) {
+            $details->recordRefund('M1', 'R1', $requestedRefundStatus, 1500, 'PLN');
+        }
+        $details->save();
+    }
+
     private static function completingSynchronizer(): PaymentSynchronizerInterface
     {
         $synchronizer = self::createStub(PaymentSynchronizerInterface::class);
@@ -312,6 +467,7 @@ final class NotifyPaymentRequestHandlerTest extends TestCase
         LoggerInterface $logger = new NullLogger(),
         ?string $startedWith = null,
         ?PaymentLockerInterface $paymentLocker = null,
+        ?RefundSynchronizerInterface $refundSynchronizer = null,
     ): array {
         $method = HandlerFixtures::method();
         $payment = HandlerFixtures::payment($method, PaymentInterface::STATE_NEW);
@@ -330,6 +486,7 @@ final class NotifyPaymentRequestHandlerTest extends TestCase
             new NotificationParser(new SignatureVerifier()),
             $synchronizer,
             $canceller ?? self::createStub(TransactionCancellerInterface::class),
+            $refundSynchronizer ?? self::createStub(RefundSynchronizerInterface::class),
             $paymentLocker ?? self::createStub(PaymentLockerInterface::class),
             new PaymentStateMachine(),
             $logger,

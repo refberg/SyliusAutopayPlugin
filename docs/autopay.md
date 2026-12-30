@@ -4,15 +4,17 @@ This page fills in the "to be checked with the operator" part of the plugin plan
 official Autopay documentation for online payments (<https://developers.autopay.pl/online/dokumentacja>), the
 official Autopay PHP SDK (`bluepayment-plugin/bm-sdk`, including its test vectors) and the official Magento 2 module.
 What the documentation does not state, or what was not checked in the Autopay test environment yet, is an
-**assumption** with an ID (A1–A5). The same IDs mark the tests that depend on them, and
+**assumption** with an ID (A1–A6). The same IDs mark the tests that depend on them, and
 `tests/Sandbox/SandboxFlowTest.php` checks what can be checked automatically.
 
 Status on 2026-12-21 (`main` at `fa0ca53`, test environment, partly through the public demo shop): A4 and A5 are
 confirmed, A1 is confirmed for the status read that ITNs trigger, A2 and A3 are not confirmed (no ISTN was received).
 The refund status read was checked on 2026-12-22 (see [Refunds](#refunds)).
 Release 1.0.0 ships with A2 and A3 open, because ISTN is optional
-(see [ISTN](#istn-settlement-and-refund-notifications)); confirm them (and the A1 error names, if Autopay can trigger
-them) when Autopay enables ISTN and update this page.
+(see [ISTN](#istn-settlement-and-refund-notifications)).
+Status on 2026-12-30 (test service with ISTN enabled by Autopay, public demo shop with 1.0.0): A3 is confirmed, A2 is
+confirmed indirectly, and ISTNs have another format than the documented one, which adds A6. The A1 error names, ISTNs of
+settlements and ISTNs with `FAILURE` are still open.
 
 ## Hosts
 
@@ -135,27 +137,63 @@ changed it to `DONE`.
 
 ### ISTN (settlement and refund notifications)
 
-When Autopay enables ISTN for the service (it is off by default and has to be requested together with its address),
-it notifies about every payout, including refunds made in the Autopay panel. The document has the same envelope as an
-ITN; its transaction has `isRefund`, `orderID` (the refunded transaction), `orderOutID` (the `MessageID` of a refund
-requested through the API), `remoteID`, `remoteOutID`, `amount`, `currency` and `transferStatus` (`PENDING`, `SUCCESS`,
-`FAILURE`; the basic model sends only `SUCCESS`). The answer refers to `remoteOutID`.
+When Autopay enables ISTN for the service (it is off by default and has to be requested together with its address), it
+notifies about every payout, including refunds made in the Autopay panel. The document has the same envelope as an ITN;
+according to the documentation its transaction has `isRefund`, `orderID` (the refunded transaction), `orderOutID` (the
+`MessageID` of a refund requested through the API), `remoteID`, `remoteOutID`, `amount`, `currency` and `transferStatus`
+(`PENDING`, `SUCCESS`, `FAILURE`; the basic model sends only `SUCCESS`). The answer refers to `remoteOutID`.
 
 The plugin maps `SUCCESS` to `DONE`, `FAILURE` to `CANCELED` and `PENDING` to `PENDING`. A refund requested by Sylius
 is found by its `MessageID`; any other refund of the paid `OrderID` is recorded as external (made in the panel) and,
 once done refunds cover the payment, the payment is moved to `refunded`. ISTNs about settlements are confirmed and
-ignored.
+ignored. `DONE` never changes and `CANCELED` changes only to `DONE`, so a late `PENDING` changes neither.
 
-ISTN is optional: Autopay enables it on the merchant's request. Without ISTN, the status of refunds requested from
-Sylius is updated by `refberg:autopay:refresh-refunds` (for example from cron), and refunds made in the Autopay panel
-do not reach Sylius.
+The ISTNs received on 2026-12-30 have no `isRefund`, `orderID` and `orderOutID`. Their transaction has, in this order:
+
+- `remoteID`: the paid transaction; missing in a payout of the service balance,
+- `remoteOutID`: `RF_…` for a refund, `BP_…` for a payout of the service balance,
+- `amount`, `currency`, `transferDate` (not in `PENDING`), `transferStatus`, `transferStatusDetails` (not in `PENDING`),
+- `title`, `receiverBank`, `receiverNRB`, `receiverName`, `receiverAddress` (only in the last message of a refund),
+  `senderBank` and `senderNRB` (not in `PENDING`).
+
+The format is the same for a refund requested through the API and for one made in the Autopay panel. Each refund gave
+three ISTNs within about a minute: `PENDING`, `SUCCESS`, and `SUCCESS` again with `receiverAddress`. The hash covers the
+values in document order, as for ITNs. The plugin handles an ISTN about a refund without `orderID` as follows:
+
+- The payment is the completed or refunded one whose completed `OrderID` was paid with the `remoteID` on the same
+  service ID, however old it is. Without such a payment the ISTN is logged, confirmed and ignored.
+- When the payment has a refund requested by Sylius that is not canceled, has the same amount and currency and is not
+  linked to another `remoteOutID`, the ISTN is about that refund: the plugin links it to the `remoteOutID` and reads its
+  status from `outDetails/v2` (a refund still `REQUESTING` is requested again). If it is still in progress there at the
+  last ISTN, `refberg:autopay:refresh-refunds` completes it. When the refund is canceled after that read, or was
+  canceled before with the same `remoteOutID`, an ISTN `SUCCESS` changes it to `DONE`: for example Autopay refuses the
+  repeated request because the refund was made in the panel. A `FAILURE` that `outDetails/v2` does not confirm links
+  nothing, because it can be a late one of an earlier panel refund of the same amount.
+  If a refund canceled before it was linked to a `remoteOutID` is made after all, its ISTN `SUCCESS` is recorded as a
+  separate external refund; the canceled one stays canceled, so the amount counts once.
+- Any other refund, also a partial one, was made in the Autopay panel and cannot be read back, because `outDetails/v2`
+  needs our `MessageID`. It is recorded as external in the payment details, with the status of the signed ISTN, when its
+  currency matches and its amount does not exceed the payment. Once done refunds cover the payment, it is moved to
+  `refunded`, without requesting a refund from Autopay.
+
+ISTN is optional: Autopay enables it on the merchant's request. Without ISTN, refunds made in the Autopay panel do not
+reach Sylius. With and without ISTN, schedule `refberg:autopay:refresh-refunds` (for example from cron): it updates the
+status of refunds requested from Sylius that are still in progress and requests again those that did not reach Autopay.
 
 - **A2** – The ISTN answer is signed with `serviceID|remoteOutID|confirmation` (the documentation shows the structure
-  only). Not confirmed: no ISTN was received on 2026-12-21 (see A3).
+  only). Confirmed indirectly on 2026-12-30: no ISTN was repeated after this answer; Autopay did not confirm the order
+  explicitly.
 - **A3** – Autopay can send ISTNs to the same address as ITNs (`/payment-methods/{code}`); otherwise ask Autopay to use it.
-  Not confirmed: on 2026-12-21 and 2026-12-22 no ISTN arrived after refunds requested through the API and in the Autopay
-  panel (PLN 1.00 each, done by Autopay within seconds), although the ISTN address of the test service in the Autopay
-  panel was the ITN address. Setting the address is not enough: Autopay has to enable ISTN for the service.
+  Confirmed on 2026-12-30, after Autopay enabled ISTN for the test service. Before that, on 2026-12-21 and 2026-12-22,
+  no ISTN arrived after refunds requested through the API and in the Autopay panel (PLN 1.00 each, done by Autopay
+  within seconds), although the ISTN address of the test service in the Autopay panel was the ITN address.
+  Setting the address is not enough: Autopay has to enable ISTN for the service.
+- **A6** – In an ISTN without `isRefund`, the `RF_` prefix of `remoteOutID` means a refund and any other prefix does not.
+  Autopay does not document the prefixes. In the Autopay test panel (transactions from 2026-12-18 to 2026-12-30) every
+  refund has `RF_`, every balance payout `BP_` and every daily settlement `SE_`. If Autopay changes the prefix, ISTNs
+  about refunds are confirmed and ignored again: `refberg:autopay:refresh-refunds` still reads the status of refunds
+  requested by Sylius, but refunds made in the Autopay panel do not reach Sylius. Not received yet: the ISTN of a
+  settlement and an ISTN with `FAILURE`.
 
 ## Cancellation
 
@@ -177,6 +215,6 @@ transaction with the same `OrderID` can be started, and Autopay sends an ITN wit
 
 1. Payment accepted and rejected on the Autopay test page; ITN delivered to a public URL (tunnel).
 2. Refund from the Sylius admin panel; ISTN (if enabled) or `bin/console refberg:autopay:refresh-refunds`.
-3. Refund in the Autopay panel with ISTN enabled (A2, A3), then a refund from Sylius.
+3. Refund in the Autopay panel with ISTN enabled (A2, A3, A6), then a refund from Sylius.
 4. Cancellation of the payment in Sylius, then an attempt to pay the old link.
 5. Switching the payment method after the redirect, then payment of the old transaction (A5).

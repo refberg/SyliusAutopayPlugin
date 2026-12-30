@@ -15,7 +15,6 @@ return RectorConfig::configure()
     ])
     // PHP 8.2 is the lowest supported version, so no newer syntax is introduced.
     ->withPhpSets(php82: true)
-    ->withAttributesSets(symfony: true, phpunit: true)
     ->withComposerBased(phpunit: true, symfony: true)
     ->withPreparedSets(
         deadCode: true,

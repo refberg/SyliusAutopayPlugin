@@ -5,6 +5,21 @@ deprecations are added in 1.x releases, and deprecated code is removed in 2.0.
 
 ## Unreleased
 
+## 1.0.1 (2026-12-30)
+
+### Fixed
+
+- ISTNs about refunds in the format Autopay really sends (without `isRefund`, `orderID` and `orderOutID`) are no longer
+  ignored. They are recognized by the `RF_` prefix of `remoteOutID` (observed, not documented by Autopay) and the
+  payment is found by `remoteID`. For a refund requested by Sylius the plugin reads the status from `outDetails/v2` (an
+  ISTN `SUCCESS` also completes a refund that Autopay reports as canceled or refuses to repeat); a refund made in the
+  Autopay panel, also a partial one, is recorded in the payment details, and the payment becomes `refunded` once done
+  refunds cover its amount.
+- A late ISTN `PENDING` no longer reopens a canceled refund. A failed refund made in the Autopay panel counted as active
+  again, so a refund from Sylius completed without being requested from Autopay.
+- Documentation: schedule `refberg:autopay:refresh-refunds` also when ISTN is enabled; the `notify` payment requests keep
+  the personal data sent in notifications.
+
 ## 1.0.0 (2026-12-22)
 
 First release.

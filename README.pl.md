@@ -16,7 +16,7 @@ Nie korzysta z Payum.
   którego oczekuje Autopay.
 - Powtórzone i spóźnione ITN-y nie zmieniają wyniku i nigdy nie opłacają zamówienia dwa razy.
 - Pełne zwroty z panelu administracyjnego. Ich status przychodzi w powiadomieniach ISTN albo odczytuje go polecenie
-  konsoli; zwroty zrobione w panelu Autopay są synchronizowane przez ISTN.
+  konsoli; zwroty zrobione w panelu Autopay, także częściowe, są zapisywane z ISTN.
 - Anulowanie płatności w Syliusie anuluje jej otwarte transakcje w Autopay.
 - Strona zamówienia w panelu admina pokazuje przy płatności transakcję Autopay (OrderID, RemoteID, status), zwroty i ostrzeżenia.
 - Dane dostępowe są szyfrowane przez Syliusa i nie trafiają do logów.
@@ -41,6 +41,9 @@ błędem HTTP 500 (`NonUniqueResultException` w Syliusie); przed 2.2.10 Sylius n
 z `doctrine/orm` 3.7+, z którym anulowanie żądania płatności kończy się błędem; a przed 2.2.9 Shop API przyjmuje akcję
 `refund` żądania płatności. Używaj najnowszego wydania 2.2.x lub 2.3.x: starsze wydania mają znane podatności
 (Composer odmawia ich instalacji, jeśli nie wyłączysz blokady bezpieczeństwa).
+
+Stan na 2026-12-30: Composer nie wykona też nowej instalacji na Symfony 6.4 bez wyłączenia blokady bezpieczeństwa, bo
+wydania API Platform obsługujące Symfony 6.4 mają znane podatności. Używaj Symfony 7.4 lub nowszego.
 
 API Platform 5.1 nie jest jeszcze obsługiwane: z Syliusem 2.3.5 alias API Platform
 `ApiPlatform\Metadata\UriVariablesFromIriInterface` wskazuje klasę Syliusa, która nie implementuje tego interfejsu,
@@ -87,8 +90,9 @@ zwroty z Syliusa nie trafiają do Autopay i trzeba je wykonać w panelu Autopay.
    Bez tej trasy Autopay nie dostarczy ITN-ów, a w aplikacji z panelem administracyjnym nie wyświetli się strona edycji
    metody płatności Autopay (pokazuje adres ITN). Klienci API muszą też przesłać `return_url` w payloadzie (zob. [API](#api)).
 
-5. Jeśli Autopay nie wysyła ISTN dla Twojego serwisu (zob. [Konfiguracja](#konfiguracja)), zaplanuj sprawdzanie
-   statusu zwrotów, np. co godzinę:
+5. Zaplanuj sprawdzanie statusu zwrotów, np. co godzinę, także gdy Autopay wysyła ISTN dla Twojego serwisu (zob.
+   [Konfiguracja](#konfiguracja)): przy ostatnim ISTN Autopay może jeszcze zwracać status „w toku”, a żądanie zwrotu,
+   które nie dotarło do Autopay, trzeba ponowić:
 
    ```bash
    bin/console refberg:autopay:refresh-refunds
@@ -119,9 +123,9 @@ metody płatności. Domena musi mieć publicznie zaufany certyfikat z pełnym ł
 
 **ISTN** (powiadomienia o rozliczeniach i zwrotach) jest opcjonalne i domyślnie wyłączone; Autopay włącza je na prośbę
 sprzedawcy. Poproś Autopay o jego włączenie (najlepiej ze wszystkimi statusami) na ten sam adres. Dzięki ISTN plugin
-od razu poznaje wynik zwrotów i widzi zwroty zrobione w panelu Autopay. Bez ISTN status zwrotów zleconych z Syliusa
-aktualizuje polecenie `bin/console refberg:autopay:refresh-refunds` (zob. [Instalacja](#instalacja)), a zwroty zrobione
-w panelu Autopay nie trafiają do Syliusa.
+zwykle od razu poznaje wynik zwrotów i widzi zwroty zrobione w panelu Autopay. Bez ISTN zwroty zrobione w panelu Autopay
+nie trafiają do Syliusa. W obu przypadkach zaplanuj polecenie `bin/console refberg:autopay:refresh-refunds` (zob.
+[Instalacja](#instalacja)), które aktualizuje status zwrotów zleconych z Syliusa.
 
 ### Parametry kontenera
 
@@ -261,7 +265,9 @@ ponownie z tym samym `MessageID`, którego Autopay nigdy nie realizuje dwa razy.
 uda się później (ISTN `FAILURE` albo status `CANCELED_*`), plugin zapisuje go jako anulowany i loguje błąd; płatność
 pozostaje `refunded` – zwróć pieniądze ręcznie w panelu Autopay. Anulowany zwrot, który Autopay jednak zrealizuje
 (np. po ponowieniu przez support), zostaje zapisany jako zrealizowany tylko z jego ISTN `SUCCESS`;
-`refberg:autopay:refresh-refunds` nie odczytuje ponownie statusu anulowanego zwrotu.
+`refberg:autopay:refresh-refunds` nie odczytuje ponownie statusu anulowanego zwrotu. Wyjątek: gdy anulowany zwrot nie
+był jeszcze powiązany z `remoteOutID`, ISTN `SUCCESS` bez `orderOutID` nie da się do niego dopasować i zostaje zapisany
+jako osobny zwrot z panelu Autopay (`external`); anulowany pozostaje anulowany, więc kwota liczy się raz.
 
 Jeśli powiadomienie Autopay zmieniło stan płatności po jej wczytaniu (np. ISTN pełnego zwrotu zleconego w panelu
 Autopay), stan zapisany przez powiadomienie zostaje: zwrot albo kończy się bez wywołania Autopay, bo powiadomienie już
@@ -271,10 +277,17 @@ administracyjnym) bez zapisu czegokolwiek; odśwież stronę i sprawdź płatno�
 ### Zwroty zrobione w panelu Autopay
 
 Przy włączonym ISTN zwrot opłaconej transakcji, którego Sylius nie zlecał, jest zapisywany w szczegółach płatności jako
-zewnętrzny (`external`). Gdy zrealizowane zwroty pokryją całą kwotę, płatność przechodzi w `refunded` bez wysyłania
-kolejnego zwrotu do Autopay (payment request zwrotu kończy się z `covered_by_autopay_panel_refunds`). Zwroty częściowe
-widać tylko w szczegółach płatności, bo Sylius nie ma dla nich stanu. Zwrot z Syliusa po częściowym zwrocie z panelu
-prosi o pozostałą kwotę.
+zewnętrzny (`external`), także częściowy. Gdy zrealizowane zwroty pokryją całą kwotę, płatność przechodzi w `refunded`
+bez wysyłania kolejnego zwrotu do Autopay (payment request zwrotu kończy się z `covered_by_autopay_panel_refunds`).
+Zwroty częściowe widać tylko w szczegółach płatności, bo Sylius nie ma dla nich stanu. Zwrot z Syliusa po częściowym
+zwrocie z panelu prosi o pozostałą kwotę.
+
+Autopay wysyła taki sam ISTN dla zwrotu zleconego z Syliusa i zrobionego w panelu, bez `MessageID`. Plugin uznaje ISTN
+za dotyczący własnego zwrotu, gdy kwota i waluta pasują do nieanulowanego zwrotu zleconego z Syliusa, i wtedy odczytuje
+status z API Autopay; gdy według API ten zwrot jest anulowany albo API go odrzuca, a ISTN niesie `SUCCESS`, zwrot
+zostaje zapisany jako zrealizowany na podstawie podpisanego ISTN. Każdy inny zwrot plugin zapisuje jako zrobiony w
+panelu. ISTN o zwrotach rozpoznaje po nieudokumentowanym prefiksie (A6 w
+[docs/autopay.md](docs/autopay.md#istn-settlement-and-refund-notifications)).
 
 Bez ISTN plugin nie widzi zwrotów z panelu: zwrot z Syliusa prosi wtedy o pełną kwotę, którą Autopay odrzuca, gdy
 przekracza to, co zostało; żądanie kończy się błędem i zwrot trzeba dokończyć w panelu.
@@ -320,9 +333,11 @@ został odczytany z `outDetails/v2`: w toku zaraz po zleceniu, `DONE` po 10 seku
 sklepie demo zwrot z Syliusa został zapisany jako `PENDING`, a `refberg:autopay:refresh-refunds` 25 sekund później
 zmienił go na `DONE`. Niepotwierdzone pozostają:
 
-- Nie dotarł żaden ISTN, więc podpis odpowiedzi na ISTN (A2), dostarczanie ISTN-ów na adres ITN (A3), mapowanie
-  `transferStatus` na status zwrotu i zapisywanie zwrotów zrobionych w panelu Autopay są pokryte tylko testami
-  z fałszywym API. Bez ISTN status zwrotów zleconych z Syliusa odczytuje `refberg:autopay:refresh-refunds`.
+- ISTN: 2026-12-30 Autopay włączył je dla serwisu testowego. ISTN-y przychodzą na adres ITN (A3 potwierdzone) i żaden
+  nie był ponawiany po odpowiedzi pluginu (A2 potwierdzone pośrednio). ISTN-y zwrotów zleconych przez API i zrobionych
+  w panelu Autopay odebrała wersja 1.0.0, która ignorowała ich format; ich obsługa od 1.0.1 jest pokryta testami
+  z fałszywym API wysyłającym zaobserwowany format. Nie dotarły ISTN-y rozliczeń (`SE_`) ani ze statusem `FAILURE`.
+  To, że prefiks `RF_` zawsze oznacza zwrot, jest założeniem (A6).
 - Nieudokumentowane nazwy błędów `WRONG_HASH` i `INVALID_SERVICE_ID` (A1). Zły klucz współdzielony lub identyfikator
   serwisu dały HTTP 403 bez nazwy błędu, co plugin traktuje jako odrzucone dane dostępowe.
 - Statusy niepowodzenia z `outDetails/v2` (`CANCELED_*`) i ich mapowanie.
@@ -338,8 +353,11 @@ anulowania i zwroty na własnym koncie testowym Autopay, a także ISTN, jeśli A
 - Sekrety są przechowywane w konfiguracji bramki, którą Sylius szyfruje.
 - Żądania zwrotu i anulowania działają tylko dla płatności już zwróconej lub anulowanej w Syliusie, więc nie da się ich
   wywołać przez API sklepu.
-- Klucz współdzielony i hashe nie trafiają do logów ani danych payment requestów. Komunikaty wyjątków zawierają tylko
-  statusy HTTP i nazwy błędów Autopay.
+- Klucz współdzielony i hashe nie trafiają do logów ani danych payment requestów. Komunikaty wyjątków pluginu zawierają
+  tylko statusy HTTP i nazwy błędów Autopay; poprzedni wyjątek może dodać błąd sieci z adresem API albo nazwę
+  brakującego ustawienia.
+- Payment requesty `notify` przechowują pełną treść powiadomień, w tym dane osobowe: w ITN dane płacącego, a w ISTN
+  zwrotu nazwę, adres i numer rachunku odbiorcy.
 - XML od Autopay jest parsowany bez dostępu do sieci, a dokumenty z DTD są odrzucane.
 
 ## Rozszerzanie i rozwój
