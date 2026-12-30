@@ -326,6 +326,30 @@ final class ShopPaymentFlowTest extends IntegrationTestCase
         self::assertSame('FAILURE', $this->details($payment)->getOrderStatus($firstOrderId));
     }
 
+    public function test_return_from_autopay_completes_the_payment_paid_with_the_older_transaction_when_reading_the_newer_one_fails(): void
+    {
+        $payment = $this->createPlacedOrder();
+        $this->payInShop();
+        $paidOrderId = $this->autopay->lastOrderId();
+        $this->finalizeCaptureRequests(PaymentRequestTransitions::TRANSITION_FAIL);
+        $this->payInShop();
+        $newerOrderId = $this->autopay->lastOrderId();
+        self::assertNotSame($paidOrderId, $newerOrderId);
+        $this->autopay->setStatus($paidOrderId, 'SUCCESS');
+        $this->autopay->failNextRequest(503);
+
+        $this->client->request('GET', $this->returnPath($newerOrderId));
+
+        self::assertTrue($this->client->getResponse()->isRedirect());
+        $payment = $this->reloadPayment($payment);
+        self::assertSame('completed', $payment->getState());
+        $details = PaymentDetails::of($payment);
+        self::assertSame($paidOrderId, $details->getCompletedOrderId());
+        self::assertSame([$newerOrderId], $this->autopay->cancelRequests());
+        self::assertSame('FAILURE', $details->getOrderStatus($newerOrderId));
+        self::assertSame(PaymentRequestInterface::STATE_FAILED, $this->paymentRequests(PaymentRequestInterface::ACTION_STATUS)[0]->getState());
+    }
+
     public function test_failed_transaction_is_asked_to_be_cancelled_once_another_one_pays_the_payment(): void
     {
         $logger = new MemoryLogger();
