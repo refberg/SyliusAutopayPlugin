@@ -7,11 +7,15 @@ namespace Tests\Refberg\SyliusAutopayPlugin\Unit\CommandHandler;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Refberg\SyliusAutopayPlugin\Api\Exception\AutopayApiException;
+use Refberg\SyliusAutopayPlugin\Api\Exception\AutopayException;
+use Refberg\SyliusAutopayPlugin\Api\Exception\AutopayTransportException;
+use Refberg\SyliusAutopayPlugin\Api\Model\AutopayTransaction;
 use Refberg\SyliusAutopayPlugin\Command\StatusPaymentRequest;
 use Refberg\SyliusAutopayPlugin\CommandHandler\StatusPaymentRequestHandler;
 use Refberg\SyliusAutopayPlugin\Config\CredentialsResolver;
 use Refberg\SyliusAutopayPlugin\Payment\PaymentDetails;
 use Refberg\SyliusAutopayPlugin\Payment\PaymentLockerInterface;
+use Refberg\SyliusAutopayPlugin\Payment\PaymentStateApplier;
 use Refberg\SyliusAutopayPlugin\Payment\PaymentStateApplierInterface;
 use Refberg\SyliusAutopayPlugin\Payment\PaymentSynchronizerInterface;
 use Refberg\SyliusAutopayPlugin\Payment\TransactionCancellerInterface;
@@ -163,6 +167,71 @@ final class StatusPaymentRequestHandlerTest extends TestCase
         self::assertSame(PaymentRequestInterface::STATE_PROCESSING, $capture->getState());
         self::assertSame('warning', $logger->records[0]['level'] ?? null);
         self::assertSame(['payment_id' => 42, 'reason' => 'Checking Autopay transaction failed (HTTP 503).'], $logger->records[0]['context']);
+    }
+
+    public function test_older_paid_order_id_completes_the_payment_when_reading_the_newest_one_fails(): void
+    {
+        $method = HandlerFixtures::method();
+        $payment = self::payment($method);
+        $details = PaymentDetails::of($payment);
+        $details->addOrder('O2', FakeAutopay::SERVICE_ID, 'R-O2', 1500, 'PLN');
+        $details->save();
+        $otherMethod = new PaymentMethod();
+        $otherMethod->setCode('BANK_TRANSFER');
+        $payment->setMethod($otherMethod);
+        $capture = self::request($payment, $method, PaymentRequestInterface::ACTION_CAPTURE, PaymentRequestInterface::STATE_PROCESSING, 'O1');
+        $newestCapture = self::request($payment, $method, PaymentRequestInterface::ACTION_CAPTURE, PaymentRequestInterface::STATE_PROCESSING, 'O2');
+        $statusRequest = HandlerFixtures::paymentRequest($payment, $method, PaymentRequestInterface::ACTION_STATUS);
+        $synchronizer = self::createStub(PaymentSynchronizerInterface::class);
+        $synchronizer->method('synchronize')->willReturnCallback(static fn (Payment $synchronized, string $orderId): string => 'O2' === $orderId
+            ? throw new AutopayApiException('failed', 503)
+            : (new PaymentStateApplier(new PaymentStateMachine()))->apply($synchronized, new AutopayTransaction($orderId, 'R-' . $orderId, AutopayTransaction::STATUS_SUCCESS, 1500, 'PLN', FakeAutopay::SERVICE_ID)));
+
+        $this->invoke($statusRequest, [$capture, $newestCapture, $statusRequest], $synchronizer);
+
+        self::assertSame(PaymentInterface::STATE_COMPLETED, $payment->getState());
+        self::assertSame('O1', PaymentDetails::of($payment)->getCompletedOrderId());
+        self::assertSame($method, $payment->getMethod());
+        self::assertSame(PaymentRequestInterface::STATE_COMPLETED, $capture->getState());
+        self::assertSame(PaymentRequestInterface::STATE_PROCESSING, $newestCapture->getState());
+        self::assertSame(PaymentRequestInterface::STATE_FAILED, $statusRequest->getState());
+        self::assertSame(['error' => 'failed'], $statusRequest->getResponseData());
+    }
+
+    /**
+     * @param list<string> $expectedChecks
+     */
+    #[TestWith([new AutopayApiException('O3 failed', 503), ['O3', 'O2', 'O1'], 'O3 failed'])]
+    #[TestWith([new AutopayTransportException('unreachable'), ['O3'], 'unreachable'])]
+    public function test_only_an_unreachable_autopay_stops_the_check_and_the_first_error_is_reported(AutopayException $exception, array $expectedChecks, string $expectedReason): void
+    {
+        $method = HandlerFixtures::method();
+        $payment = self::payment($method);
+        $details = PaymentDetails::of($payment);
+        $details->addOrder('O2', FakeAutopay::SERVICE_ID, 'R-O2', 1500, 'PLN');
+        $details->addOrder('O3', FakeAutopay::SERVICE_ID, 'R-O3', 1500, 'PLN');
+        $details->save();
+        $statusRequest = HandlerFixtures::paymentRequest($payment, $method, PaymentRequestInterface::ACTION_STATUS);
+        $checked = [];
+        $synchronizer = self::createStub(PaymentSynchronizerInterface::class);
+        $synchronizer->method('synchronize')->willReturnCallback(static function (PaymentInterface $synchronized, string $orderId) use (&$checked, $exception): string {
+            $checked[] = $orderId;
+
+            throw 'O3' === $orderId ? $exception : new AutopayApiException($orderId . ' failed', 404);
+        });
+        $logger = new MemoryLogger();
+
+        $this->invoke($statusRequest, [$statusRequest], $synchronizer, $logger);
+
+        self::assertSame($expectedChecks, $checked);
+        self::assertSame(PaymentRequestInterface::STATE_FAILED, $statusRequest->getState());
+        self::assertSame(['error' => $expectedReason], $statusRequest->getResponseData());
+        self::assertSame([[
+            'level' => 'warning',
+            'message' => 'Could not check Autopay transaction status.',
+            'context' => ['payment_id' => 42, 'reason' => $expectedReason],
+        ]], $logger->records);
+        self::assertSame(PaymentInterface::STATE_NEW, $payment->getState());
     }
 
     /**

@@ -5,6 +5,13 @@ deprecations are added in 1.x releases, and deprecated code is removed in 2.0.
 
 ## Unreleased
 
+## 1.0.2 (2026-12-30)
+
+### Fixed
+
+- The status check continues with the other open Autopay transactions of the payment when reading one of them fails with
+  an API error; before, a paid one that was not read yet waited for its ITN.
+
 ## 1.0.1 (2026-12-30)
 
 ### Fixed

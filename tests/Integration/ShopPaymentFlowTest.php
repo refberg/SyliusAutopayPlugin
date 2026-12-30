@@ -326,6 +326,29 @@ final class ShopPaymentFlowTest extends IntegrationTestCase
         self::assertSame('FAILURE', $this->details($payment)->getOrderStatus($firstOrderId));
     }
 
+    public function test_return_from_autopay_completes_the_payment_paid_with_another_transaction_when_reading_the_first_one_fails(): void
+    {
+        $payment = $this->createPlacedOrder();
+        $this->payInShop();
+        $this->finalizeCaptureRequests(PaymentRequestTransitions::TRANSITION_FAIL);
+        $this->payInShop();
+        // MySQL reorders the keys of JSON objects, so the order of reading depends on the random part of the OrderIDs.
+        [$failingOrderId, $paidOrderId] = $this->details($payment)->getOpenOrderIds();
+        $this->autopay->setStatus($paidOrderId, 'SUCCESS');
+        $this->autopay->failNextRequest(503);
+
+        $this->client->request('GET', $this->returnPath($failingOrderId));
+
+        self::assertTrue($this->client->getResponse()->isRedirect());
+        $payment = $this->reloadPayment($payment);
+        self::assertSame('completed', $payment->getState());
+        $details = PaymentDetails::of($payment);
+        self::assertSame($paidOrderId, $details->getCompletedOrderId());
+        self::assertSame([$failingOrderId], $this->autopay->cancelRequests());
+        self::assertSame('FAILURE', $details->getOrderStatus($failingOrderId));
+        self::assertSame(PaymentRequestInterface::STATE_FAILED, $this->paymentRequests(PaymentRequestInterface::ACTION_STATUS)[0]->getState());
+    }
+
     public function test_failed_transaction_is_asked_to_be_cancelled_once_another_one_pays_the_payment(): void
     {
         $logger = new MemoryLogger();

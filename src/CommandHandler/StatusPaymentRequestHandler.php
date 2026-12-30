@@ -7,6 +7,7 @@ namespace Refberg\SyliusAutopayPlugin\CommandHandler;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 use Refberg\SyliusAutopayPlugin\Api\Exception\AutopayException;
+use Refberg\SyliusAutopayPlugin\Api\Exception\AutopayTransportException;
 use Refberg\SyliusAutopayPlugin\Command\StatusPaymentRequest;
 use Refberg\SyliusAutopayPlugin\Config\CredentialsResolverInterface;
 use Refberg\SyliusAutopayPlugin\Config\InvalidConfigurationException;
@@ -54,6 +55,7 @@ final readonly class StatusPaymentRequestHandler
     {
         $paymentRequest = $this->paymentRequestProvider->provide($command);
         $payment = self::corePayment($paymentRequest);
+        $firstError = null;
 
         try {
             $method = $paymentRequest->getMethod();
@@ -65,11 +67,26 @@ final readonly class StatusPaymentRequestHandler
             $details = PaymentDetails::of($payment);
             $orderIds = array_filter($details->getOpenOrderIds(), static fn (string $orderId): bool => $details->hasOrderOfService($orderId, $credentials->serviceId));
             foreach (array_slice($orderIds, 0, self::MAX_CHECKED_ORDERS) as $orderId) {
-                if (PaymentStateApplierInterface::RESULT_COMPLETED === $this->synchronizer->synchronize($payment, $orderId, $credentials)) {
+                try {
+                    $result = $this->synchronizer->synchronize($payment, $orderId, $credentials);
+                } catch (AutopayException $exception) {
+                    $firstError ??= $exception;
+                    // Every further timeout would keep the payment locked longer.
+                    if ($exception instanceof AutopayTransportException) {
+                        break;
+                    }
+
+                    continue;
+                }
+
+                if (PaymentStateApplierInterface::RESULT_COMPLETED === $result) {
                     $this->onPaymentCompleted($this->canceller, $paymentRequest, $payment, $credentials, $orderId);
                 }
             }
             $this->closeCaptureRequests($this->paymentRequestRepository, $payment);
+            if ($firstError instanceof AutopayException) {
+                throw $firstError;
+            }
         } catch (AutopayException|InvalidConfigurationException $exception) {
             $this->logger->warning('Could not check Autopay transaction status.', [
                 'payment_id' => $payment->getId(),
