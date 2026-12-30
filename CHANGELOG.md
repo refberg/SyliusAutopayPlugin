@@ -5,6 +5,8 @@ deprecations are added in 1.x releases, and deprecated code is removed in 2.0.
 
 ## Unreleased
 
+## 1.0.2 (2026-12-30)
+
 ### Fixed
 
 - The status check continues with the older open Autopay transactions of the payment when reading a newer one fails with
