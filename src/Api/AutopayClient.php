@@ -290,8 +290,8 @@ final readonly class AutopayClient implements AutopayClientInterface
                 'max_redirects' => 0,
                 'timeout' => $this->timeout,
             ]);
-        } catch (TransportExceptionInterface) {
-            throw new AutopayTransportException('Could not reach Autopay API.');
+        } catch (TransportExceptionInterface $exception) {
+            throw new AutopayTransportException('Could not reach Autopay API.', previous: $exception);
         }
     }
 
@@ -302,12 +302,12 @@ final readonly class AutopayClient implements AutopayClientInterface
     {
         try {
             return [$response->getStatusCode(), $response->getContent(false)];
-        } catch (TransportExceptionInterface) {
+        } catch (TransportExceptionInterface $exception) {
             $this->logger->warning('Autopay API is unreachable.', ['url' => $response->getInfo('url')]);
 
-            throw new AutopayTransportException('Could not reach Autopay API.');
-        } catch (HttpClientExceptionInterface) {
-            throw new AutopayTransportException('Autopay API returned an unreadable response.');
+            throw new AutopayTransportException('Could not reach Autopay API.', previous: $exception);
+        } catch (HttpClientExceptionInterface $exception) {
+            throw new AutopayTransportException('Autopay API returned an unreadable response.', previous: $exception);
         }
     }
 

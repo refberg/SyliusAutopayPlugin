@@ -42,6 +42,9 @@ z `doctrine/orm` 3.7+, z którym anulowanie żądania płatności kończy się b
 `refund` żądania płatności. Używaj najnowszego wydania 2.2.x lub 2.3.x: starsze wydania mają znane podatności
 (Composer odmawia ich instalacji, jeśli nie wyłączysz blokady bezpieczeństwa).
 
+Stan na 2026-12-30: Composer nie wykona też nowej instalacji na Symfony 6.4 bez wyłączenia blokady bezpieczeństwa, bo
+wydania API Platform obsługujące Symfony 6.4 mają znane podatności. Używaj Symfony 7.4 lub nowszego.
+
 API Platform 5.1 nie jest jeszcze obsługiwane: z Syliusem 2.3.5 alias API Platform
 `ApiPlatform\Metadata\UriVariablesFromIriInterface` wskazuje klasę Syliusa, która nie implementuje tego interfejsu,
 a z Syliusem 2.3.6 dzieje się to samo, gdy `api-platform/metadata` 5.1 jest zainstalowane z `api-platform/symfony` 5.0.
@@ -350,8 +353,9 @@ anulowania i zwroty na własnym koncie testowym Autopay, a także ISTN, jeśli A
 - Sekrety są przechowywane w konfiguracji bramki, którą Sylius szyfruje.
 - Żądania zwrotu i anulowania działają tylko dla płatności już zwróconej lub anulowanej w Syliusie, więc nie da się ich
   wywołać przez API sklepu.
-- Klucz współdzielony i hashe nie trafiają do logów ani danych payment requestów. Komunikaty wyjątków zawierają tylko
-  statusy HTTP i nazwy błędów Autopay.
+- Klucz współdzielony i hashe nie trafiają do logów ani danych payment requestów. Komunikaty wyjątków pluginu zawierają
+  tylko statusy HTTP i nazwy błędów Autopay; poprzedni wyjątek może dodać błąd sieci z adresem API albo nazwę
+  brakującego ustawienia.
 - Payment requesty `notify` przechowują pełną treść powiadomień, w tym dane osobowe: w ITN dane płacącego, a w ISTN
   zwrotu nazwę, adres i numer rachunku odbiorcy.
 - XML od Autopay jest parsowany bez dostępu do sieci, a dokumenty z DTD są odrzucane.

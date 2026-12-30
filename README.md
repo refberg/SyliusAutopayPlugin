@@ -49,6 +49,9 @@ fail with HTTP 500 (`NonUniqueResultException` in Sylius); before 2.2.10, Sylius
 `refund` payment request action. Use the latest 2.2.x or 2.3.x release: older releases have known security
 vulnerabilities (Composer refuses to install them unless you disable its security blocking).
 
+As of 2026-12-30, Composer cannot make a new installation on Symfony 6.4 either, unless its security blocking is
+disabled: the API Platform releases that support Symfony 6.4 have known vulnerabilities. Use Symfony 7.4 or newer.
+
 API Platform 5.1 is not supported yet: with Sylius 2.3.5, the API Platform alias
 `ApiPlatform\Metadata\UriVariablesFromIriInterface` points to a Sylius class that does not implement that interface,
 and with Sylius 2.3.6 the same happens when `api-platform/metadata` 5.1 is installed with `api-platform/symfony` 5.0.
@@ -405,8 +408,9 @@ cancellations and refunds on your own Autopay test account, and ISTN too if Auto
 - Secrets are stored in the gateway configuration, which Sylius encrypts.
 - Refund and cancel requests act only on a payment that is already refunded or cancelled in Sylius, so they cannot be
   triggered through the shop API.
-- The shared key and hashes are never logged or put into payment request data. Exception messages contain only HTTP
-  statuses and Autopay error names.
+- The shared key and hashes are never logged or put into payment request data. The plugin's exception messages contain only
+  HTTP statuses and Autopay error names; the previous exception can add the network error with the API URL, or the name
+  of a missing setting.
 - The `notify` payment requests keep the full body of notifications, including personal data: the payer's data in an ITN,
   and the recipient's name, address and account number in the ISTN of a refund.
 - XML from Autopay is parsed without network access and documents with a DTD are rejected.

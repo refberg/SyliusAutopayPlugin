@@ -63,8 +63,8 @@ final readonly class AutopayNotifyPaymentProvider implements NotifyPaymentProvid
     {
         try {
             $credentials = $this->credentialsResolver->resolve($paymentMethod);
-        } catch (InvalidConfigurationException) {
-            throw new ServiceUnavailableHttpException(null, 'Autopay payment method is not configured.');
+        } catch (InvalidConfigurationException $exception) {
+            throw new ServiceUnavailableHttpException(null, 'Autopay payment method is not configured.', $exception);
         }
 
         $notification = $this->notificationParser->parse($request->getContent(), $credentials);
