@@ -9,8 +9,8 @@ namespace Refberg\SyliusAutopayPlugin\Notification;
  *  - ITN (TYPE_TRANSACTION): change of an incoming transaction. Only the identifiers are used;
  *    the transaction state itself is always read again from the Autopay API.
  *  - ISTN (TYPE_REFUND, TYPE_SETTLEMENT): change of an outgoing transfer, sent only when Autopay enabled ISTN
- *    for the service. Refunds requested by Sylius have the MessageID in $refundId (orderOutID); refunds made
- *    in the Autopay panel have an ID given by Autopay.
+ *    for the service. In the documented format refunds requested by Sylius have the MessageID in $refundId (orderOutID)
+ *    and refunds made in the Autopay panel have an ID given by Autopay; in the observed one $orderId and $refundId are null.
  */
 final readonly class Notification
 {

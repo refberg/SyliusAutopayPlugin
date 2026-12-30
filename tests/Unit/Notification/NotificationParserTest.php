@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Refberg\SyliusAutopayPlugin\Unit\Notification;
 
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Refberg\SyliusAutopayPlugin\Notification\Notification;
 use Refberg\SyliusAutopayPlugin\Notification\NotificationParser;
@@ -53,6 +54,26 @@ final class NotificationParserTest extends TestCase
 
         self::assertSame(Notification::TYPE_SETTLEMENT, $notification?->type);
         self::assertNull(self::parser()->parse(self::body(FakeAutopay::transactionListXml('100001', [$withoutId], FakeAutopay::sign('100001', ...array_values($withoutId)))), Credentials::fake()));
+    }
+
+    #[TestWith(['RF_1', Notification::TYPE_REFUND])]
+    #[TestWith(['SE_1', Notification::TYPE_SETTLEMENT])]
+    #[TestWith(['XRF_1', Notification::TYPE_SETTLEMENT])]
+    public function test_istn_without_refund_flag_element_is_a_refund_only_with_the_refund_prefix(string $remoteOutId, string $expectedType): void
+    {
+        $transfer = ['remoteID' => 'R1', 'remoteOutID' => $remoteOutId, 'amount' => '15.00', 'currency' => 'PLN', 'transferStatus' => 'SUCCESS'];
+
+        self::assertEquals(
+            new Notification($expectedType, '100001', null, 'R1', 'SUCCESS', null, $remoteOutId, 1500, 'PLN'),
+            self::parser()->parse(FakeAutopay::itn($transfer), Credentials::fake()),
+        );
+    }
+
+    public function test_refund_flag_wins_over_the_refund_prefix(): void
+    {
+        $settlement = ['isRefund' => 'false', 'remoteOutID' => 'RF_1', 'amount' => '100.00', 'currency' => 'PLN', 'transferStatus' => 'SUCCESS'];
+
+        self::assertSame(Notification::TYPE_SETTLEMENT, self::parser()->parse(FakeAutopay::itn($settlement), Credentials::fake())?->type);
     }
 
     public function test_nested_customer_data_is_covered_by_the_hash(): void

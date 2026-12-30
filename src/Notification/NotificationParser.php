@@ -14,6 +14,7 @@ use function count;
 use function is_array;
 use function is_string;
 use function parse_str;
+use function str_starts_with;
 
 /**
  * Reads an Autopay ITN or ISTN: POST field "transactions" with a base64-encoded <transactionList> document.
@@ -24,6 +25,9 @@ use function parse_str;
 final readonly class NotificationParser implements NotificationParserInterface
 {
     public const FIELD = 'transactions';
+
+    /** Not documented: observed on 2026-12-30 in every ISTN about a refund, which came without isRefund (A6 in docs/autopay.md). */
+    private const REFUND_REMOTE_OUT_ID_PREFIX = 'RF_';
 
     public function __construct(private SignatureVerifierInterface $signatureVerifier)
     {
@@ -94,8 +98,14 @@ final readonly class NotificationParser implements NotificationParserInterface
             return null;
         }
 
+        $isRefund = match (Xml::text($transaction, 'isRefund')) {
+            'true' => true,
+            null => str_starts_with($remoteOutId, self::REFUND_REMOTE_OUT_ID_PREFIX),
+            default => false,
+        };
+
         return new Notification(
-            type: 'true' === Xml::text($transaction, 'isRefund') ? Notification::TYPE_REFUND : Notification::TYPE_SETTLEMENT,
+            type: $isRefund ? Notification::TYPE_REFUND : Notification::TYPE_SETTLEMENT,
             serviceId: $serviceId,
             orderId: Xml::text($transaction, 'orderID'),
             remoteId: Xml::text($transaction, 'remoteID'),

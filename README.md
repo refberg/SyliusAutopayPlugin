@@ -23,7 +23,7 @@ It does not use Payum.
 - ITNs and ISTNs are verified twice (hash compared with `hash_equals`) and answered with the signed confirmation Autopay expects.
 - Duplicated and out-of-order ITNs do not change the result and never pay an order twice.
 - Full refunds from the admin panel. Their status comes with ISTN notifications or is read by a console command;
-  refunds made in the Autopay panel are synchronized through ISTN.
+  refunds made in the Autopay panel, also partial ones, are recorded from ISTN.
 - Cancelling a payment in Sylius cancels its open Autopay transactions.
 - The admin order page shows the Autopay transaction (OrderID, RemoteID, status), refunds and warnings of each payment.
 - Credentials are stored encrypted by Sylius and are not written to logs.
@@ -96,8 +96,9 @@ refunds made in Sylius are not sent to Autopay and have to be made in the Autopa
    Autopay payment method cannot be rendered either, because it shows the ITN address.
    API clients must also send `return_url` in the capture payload (see [API](#api)).
 
-5. Unless Autopay sends ISTNs for your service (see [Configuration](#configuration)), schedule the refund status
-   check, for example every hour:
+5. Schedule the refund status check, for example every hour, also when Autopay sends ISTNs for your service (see
+   [Configuration](#configuration)): Autopay can still report a refund in progress at its last ISTN, and a refund
+   request that did not reach Autopay has to be repeated.
 
    ```bash
    bin/console refberg:autopay:refresh-refunds
@@ -128,9 +129,9 @@ method shows it. The domain needs a publicly trusted certificate with the full c
 
 **ISTN** (settlement and refund notifications) is optional and off by default; Autopay enables it on the merchant's
 request. Ask Autopay to enable it (with all statuses if possible) and to send it to the same address. With ISTN the
-plugin learns the result of refunds right away and sees refunds made in the Autopay panel. Without ISTN, the status of
-refunds requested from Sylius is updated by `bin/console refberg:autopay:refresh-refunds` (see
-[Installation](#installation)), and refunds made in the Autopay panel do not reach Sylius.
+plugin usually learns the result of refunds right away and sees refunds made in the Autopay panel. Without ISTN, refunds
+made in the Autopay panel do not reach Sylius. In both cases schedule `bin/console refberg:autopay:refresh-refunds` (see
+[Installation](#installation)), which updates the status of refunds requested from Sylius.
 
 ### Container parameters
 
@@ -314,7 +315,10 @@ again with the same `MessageID`, which Autopay never refunds twice. If Autopay r
 (ISTN `FAILURE` or `CANCELED_*` status), the plugin records it as canceled and logs an error; the payment stays
 `refunded`, so refund the money manually in the Autopay panel. A canceled refund that Autopay makes after all (for
 example after its support re-runs it) is recorded as done only from its ISTN `SUCCESS`;
-`refberg:autopay:refresh-refunds` does not read the status of a canceled refund again.
+`refberg:autopay:refresh-refunds` does not read the status of a canceled refund again. Exception: when the canceled
+refund was not linked to a `remoteOutID` yet, an ISTN `SUCCESS` without `orderOutID` cannot be matched to it and is
+recorded as a separate refund made in the Autopay panel (external); the canceled one stays canceled, so the amount
+counts once.
 
 If an Autopay notification changed the payment state after the payment was loaded (for example the ISTN of a full
 refund made in the Autopay panel), the state written by the notification is kept: the refund either completes without
@@ -325,10 +329,17 @@ reload the page and check the payment again.
 ### Refunds made in the Autopay panel
 
 With ISTN enabled, a refund of the paid transaction that Sylius did not request is recorded in the payment details as
-external. When done refunds cover the whole payment amount, the payment is moved to `refunded` without sending another
-refund to Autopay (the refund payment request completes with `covered_by_autopay_panel_refunds`). Partial refunds only
-show up in the payment details, because Sylius has no state for them. A refund from Sylius after a partial panel
-refund asks for the remaining amount.
+external, also a partial one. When done refunds cover the whole payment amount, the payment is moved to `refunded`
+without sending another refund to Autopay (the refund payment request completes with
+`covered_by_autopay_panel_refunds`). Partial refunds only show up in the payment details, because Sylius has no state
+for them. A refund from Sylius after a partial panel refund asks for the remaining amount.
+
+Autopay sends the same kind of ISTN for refunds requested by Sylius and made in its panel, without the `MessageID`. The
+plugin treats an ISTN as being about its own refund when the amount and currency match a refund requested by Sylius that
+is not canceled, and then reads the status from the Autopay API; when the API reports that refund as canceled or refuses
+it and the ISTN says `SUCCESS`, the refund is recorded as done from the signed ISTN. Any other refund is recorded as
+made in the panel. Refund ISTNs are recognized by an undocumented prefix (A6 in
+[docs/autopay.md](docs/autopay.md#istn-settlement-and-refund-notifications)).
 
 Without ISTN the plugin does not see panel refunds: a refund from Sylius then asks for the full amount, which Autopay
 refuses when it exceeds what is left; the refund request fails and has to be finished in the panel.
@@ -374,10 +385,11 @@ right after the request, `DONE` 10 seconds later. On the same day, in the public
 recorded as `PENDING` and `refberg:autopay:refresh-refunds` changed it to `DONE` 25 seconds later. These points are not
 confirmed yet:
 
-- No ISTN was received, so the ISTN answer signature (A2), delivery of ISTNs to the ITN address (A3), the mapping of
-  `transferStatus` to the refund status and the recording of refunds made in the Autopay panel are covered by
-  tests against the fake API only. Without ISTN, `refberg:autopay:refresh-refunds` reads the status of refunds
-  requested by Sylius.
+- ISTN: on 2026-12-30 Autopay enabled it for the test service. ISTNs arrive at the ITN address (A3 confirmed) and none
+  was repeated after the plugin's answer (A2 confirmed indirectly). ISTNs of refunds requested through the API and made
+  in the Autopay panel were received with 1.0.0, which ignored their format; handling them since 1.0.1 is covered by
+  tests against the fake API that sends the observed format. Not received: ISTNs of settlements (`SE_`) and with
+  `FAILURE`. That the `RF_` prefix always means a refund is an assumption (A6).
 - The undocumented error names `WRONG_HASH` and `INVALID_SERVICE_ID` (A1). A wrong shared key or service ID gave
   HTTP 403 without an error name, which the plugin treats as rejected credentials.
 - The failure statuses of `outDetails/v2` (`CANCELED_*`) and their mapping.
@@ -395,6 +407,8 @@ cancellations and refunds on your own Autopay test account, and ISTN too if Auto
   triggered through the shop API.
 - The shared key and hashes are never logged or put into payment request data. Exception messages contain only HTTP
   statuses and Autopay error names.
+- The `notify` payment requests keep the full body of notifications, including personal data: the payer's data in an ITN,
+  and the recipient's name, address and account number in the ISTN of a refund.
 - XML from Autopay is parsed without network access and documents with a DTD are rejected.
 
 ## Extending

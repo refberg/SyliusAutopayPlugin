@@ -25,7 +25,8 @@ use function sprintf;
 
 /**
  * Reads the status of Autopay refunds still in progress and requests again those that never reached Autopay.
- * Run it periodically (e.g. every hour from cron); with ISTN enabled it is a fallback for missing notifications.
+ * Run it periodically (e.g. every hour from cron), also with ISTN enabled: an ISTN can be missing, or the API can still
+ * report the refund in progress at the last one.
  *
  * Each payment is processed in its own transaction, so a failing payment does not stop the others.
  *
