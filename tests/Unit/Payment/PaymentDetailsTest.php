@@ -42,6 +42,18 @@ final class PaymentDetailsTest extends TestCase
         self::assertTrue($details->hasOpenOrders());
     }
 
+    public function test_payment_is_paid_with_the_remote_id_of_its_completed_order_id(): void
+    {
+        $details = self::details();
+        self::assertFalse($details->isPaidWithRemoteId('R2', '100001'));
+
+        $details->setCompletedOrderId('O2');
+
+        self::assertTrue($details->isPaidWithRemoteId('R2', '100001'));
+        self::assertFalse($details->isPaidWithRemoteId('R2', '999'));
+        self::assertFalse($details->isPaidWithRemoteId('R1', '100001'));
+    }
+
     public function test_final_order_status_is_never_overwritten(): void
     {
         $details = self::details();
@@ -121,6 +133,44 @@ final class PaymentDetailsTest extends TestCase
         self::assertFalse($details->hasRefund('M9'));
     }
 
+    public function test_requested_refund_is_found_by_the_amount_and_currency_until_it_has_a_remote_out_id(): void
+    {
+        $details = self::details();
+        self::assertNull($details->findRequestedRefund('RF_1', 1000, 'PLN'));
+
+        $details->recordRefund('M1', 'R1', 'PENDING', 1000, 'PLN');
+
+        self::assertSame('M1', $details->findRequestedRefund('RF_1', 1000, 'PLN'));
+        self::assertNull($details->findRequestedRefund('RF_1', 999, 'PLN'));
+        self::assertNull($details->findRequestedRefund('RF_1', 1000, 'EUR'));
+
+        $details->setRefundRemoteOutId('M1', 'RF_1');
+
+        self::assertSame('M1', $details->findRequestedRefund('RF_1', 1000, 'PLN'));
+        self::assertNull($details->findRequestedRefund('RF_2', 1000, 'PLN'));
+    }
+
+    public function test_canceled_refund_is_found_only_by_its_remote_out_id(): void
+    {
+        $details = self::details();
+        $details->recordRefund('M1', 'R1', 'CANCELED', 1000, 'PLN');
+        self::assertNull($details->findRequestedRefund('RF_1', 1000, 'PLN'));
+
+        $details->setRefundRemoteOutId('M1', 'RF_1');
+
+        self::assertSame('M1', $details->findRequestedRefund('RF_1', 1000, 'PLN'));
+    }
+
+    public function test_recorded_external_refund_is_not_a_requested_one(): void
+    {
+        $details = self::details();
+        $details->recordExternalRefund('RF_1', 'PENDING', 500, 'PLN');
+        $details->recordRefund('M1', 'R1', 'PENDING', 500, 'PLN');
+
+        self::assertNull($details->findRequestedRefund('RF_1', 500, 'PLN'));
+        self::assertSame('M1', $details->findRequestedRefund('RF_2', 500, 'PLN'));
+    }
+
     public function test_canceled_refund_can_still_be_done_but_done_is_final(): void
     {
         $details = self::details();
@@ -129,6 +179,7 @@ final class PaymentDetailsTest extends TestCase
         self::assertSame(['M1'], $details->getPendingRefundIds());
         self::assertSame(['remote_id' => 'R1', 'amount' => 1000, 'currency' => 'PLN', 'status' => 'REQUESTING'], $details->getRefund('M1'));
         self::assertTrue($details->updateRefundStatus('M1', 'CANCELED'));
+        self::assertFalse($details->updateRefundStatus('M1', 'PENDING'));
         self::assertSame([], $details->getPendingRefundIds());
         self::assertTrue($details->updateRefundStatus('M1', 'DONE'));
         self::assertFalse($details->updateRefundStatus('M1', 'CANCELED'));

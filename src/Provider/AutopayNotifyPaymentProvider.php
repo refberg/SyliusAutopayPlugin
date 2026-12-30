@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Refberg\SyliusAutopayPlugin\Provider;
 
+use Doctrine\ORM\EntityManagerInterface;
 use Psr\Log\LoggerInterface;
 use Psr\Log\NullLogger;
 use Refberg\SyliusAutopayPlugin\Config\CredentialsResolverInterface;
@@ -20,13 +21,14 @@ use Sylius\Resource\Doctrine\Persistence\RepositoryInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 use Symfony\Component\HttpKernel\Exception\ServiceUnavailableHttpException;
+use function addcslashes;
 
 /**
  * Finds the payment an Autopay ITN or ISTN belongs to.
  *
  * Runs before Sylius stores anything, so notifications with a missing or wrong hash are rejected with HTTP 400
  * and never create a payment request. The payment is found by the OrderID (and service ID) stored
- * in its details, not by its current payment method.
+ * in its details, not by its current payment method; for an ISTN without OrderID, by the remoteID that paid it.
  *
  * Correctly signed notifications that need no processing are confirmed without storing them, so Autopay does not
  * repeat them for days: ISTNs about settlements, and notifications of OrderIDs no Sylius payment knows
@@ -38,6 +40,7 @@ final readonly class AutopayNotifyPaymentProvider implements NotifyPaymentProvid
 {
     /**
      * @param RepositoryInterface<PaymentInterface> $paymentRepository
+     * @param class-string<PaymentInterface> $paymentClass
      */
     public function __construct(
         private CredentialsResolverInterface $credentialsResolver,
@@ -45,6 +48,8 @@ final readonly class AutopayNotifyPaymentProvider implements NotifyPaymentProvid
         private ExtOrderIdGeneratorInterface $extOrderIdGenerator,
         private RepositoryInterface $paymentRepository,
         private ConfirmationFactoryInterface $confirmationFactory,
+        private EntityManagerInterface $entityManager,
+        private string $paymentClass,
         private LoggerInterface $logger = new NullLogger(),
     ) {
     }
@@ -58,8 +63,8 @@ final readonly class AutopayNotifyPaymentProvider implements NotifyPaymentProvid
     {
         try {
             $credentials = $this->credentialsResolver->resolve($paymentMethod);
-        } catch (InvalidConfigurationException) {
-            throw new ServiceUnavailableHttpException(null, 'Autopay payment method is not configured.');
+        } catch (InvalidConfigurationException $exception) {
+            throw new ServiceUnavailableHttpException(null, 'Autopay payment method is not configured.', $exception);
         }
 
         $notification = $this->notificationParser->parse($request->getContent(), $credentials);
@@ -71,10 +76,10 @@ final readonly class AutopayNotifyPaymentProvider implements NotifyPaymentProvid
             throw new AcknowledgedNotificationException($this->confirmationFactory->create($notification, $credentials, true));
         }
 
-        $orderId = (string) $notification->orderId;
-        $paymentId = $this->extOrderIdGenerator->extractPaymentId($orderId);
-        $payment = null !== $paymentId ? $this->paymentRepository->find($paymentId) : null;
-        if (!$payment instanceof PaymentInterface || !PaymentDetails::of($payment)->hasOrderOfService($orderId, $credentials->serviceId)) {
+        $payment = null !== $notification->orderId
+            ? $this->findPaymentByOrderId($notification->orderId, $credentials->serviceId)
+            : $this->findPaymentByRemoteId($notification->remoteId, $credentials->serviceId);
+        if (!$payment instanceof PaymentInterface) {
             $this->logger->error('Autopay notification matches no Sylius payment; it was confirmed and ignored.', [
                 'order_id' => $notification->orderId,
                 'remote_id' => $notification->remoteId,
@@ -87,5 +92,40 @@ final readonly class AutopayNotifyPaymentProvider implements NotifyPaymentProvid
         }
 
         return $payment;
+    }
+
+    private function findPaymentByOrderId(string $orderId, string $serviceId): ?PaymentInterface
+    {
+        $paymentId = $this->extOrderIdGenerator->extractPaymentId($orderId);
+        $payment = null !== $paymentId ? $this->paymentRepository->find($paymentId) : null;
+
+        return $payment instanceof PaymentInterface && PaymentDetails::of($payment)->hasOrderOfService($orderId, $serviceId) ? $payment : null;
+    }
+
+    private function findPaymentByRemoteId(?string $remoteId, string $serviceId): ?PaymentInterface
+    {
+        if (null === $remoteId) {
+            return null;
+        }
+
+        /** @var list<PaymentInterface> $payments */
+        $payments = $this->entityManager->createQueryBuilder()
+            ->select('p')
+            ->from($this->paymentClass, 'p')
+            ->andWhere('p.state IN (:states)')
+            // PostgreSQL has no LIKE for json; CONCAT turns the column into text there and in MySQL.
+            ->andWhere("CONCAT(p.details, '') LIKE :pattern")
+            ->setParameter('states', [PaymentInterface::STATE_COMPLETED, PaymentInterface::STATE_REFUNDED])
+            ->setParameter('pattern', '%' . addcslashes($remoteId, '%_\\') . '%')
+            ->getQuery()
+            ->getResult();
+
+        foreach ($payments as $payment) {
+            if (PaymentDetails::of($payment)->isPaidWithRemoteId($remoteId, $serviceId)) {
+                return $payment;
+            }
+        }
+
+        return null;
     }
 }

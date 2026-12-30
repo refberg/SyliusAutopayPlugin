@@ -87,6 +87,16 @@ final class PaymentDetails
     }
 
     /**
+     * The OrderID that completed the payment was started by the given Autopay service and paid with the remoteID.
+     */
+    public function isPaidWithRemoteId(string $remoteId, string $serviceId): bool
+    {
+        $orderId = $this->getCompletedOrderId();
+
+        return null !== $orderId && $this->hasOrderOfService($orderId, $serviceId) && $this->getRemoteId($orderId) === $remoteId;
+    }
+
+    /**
      * Code of the Sylius payment method that started the OrderID.
      */
     public function getMethodCode(string $orderId): ?string
@@ -234,7 +244,8 @@ final class PaymentDetails
     }
 
     /**
-     * DONE is never overwritten; any other status can change (Autopay can still make a canceled refund).
+     * DONE is never overwritten and CANCELED only by DONE (Autopay can still make a canceled refund): a late PENDING
+     * must not make a canceled refund count as active again.
      *
      * @return bool true when the stored status changed
      */
@@ -243,6 +254,10 @@ final class PaymentDetails
         $refunds = $this->refunds();
         $current = $refunds[$messageId]['status'] ?? null;
         if (!isset($refunds[$messageId]) || $current === $status || RefundCreated::STATUS_DONE === $current) {
+            return false;
+        }
+
+        if (RefundCreated::STATUS_CANCELED === $current && RefundCreated::STATUS_DONE !== $status) {
             return false;
         }
 
@@ -299,6 +314,32 @@ final class PaymentDetails
         return ['remote_id' => $refund['remote_id'], 'amount' => $refund['amount'], 'currency' => $refund['currency'], 'status' => $refund['status']];
     }
 
+    /**
+     * Finds the refund requested by Sylius that an ISTN without orderOutID is about: the one already linked to
+     * the remoteOutID, or a not canceled one of the same amount and currency that is not linked to any yet.
+     *
+     * @return string|null MessageID; null when the refund was made in the Autopay panel
+     */
+    public function findRequestedRefund(string $remoteOutId, ?int $amount, ?string $currency): ?string
+    {
+        if ($this->hasRefund(self::externalRefundKey($remoteOutId))) {
+            return null;
+        }
+
+        foreach ($this->refunds() as $messageId => $refund) {
+            $linkedTo = $refund['remote_out_id'] ?? null;
+            $isUnlinkedMatch = null === $linkedTo &&
+                RefundCreated::STATUS_CANCELED !== ($refund['status'] ?? null) &&
+                ($refund['amount'] ?? null) === $amount &&
+                ($refund['currency'] ?? null) === $currency;
+            if ($linkedTo === $remoteOutId || $isUnlinkedMatch) {
+                return (string) $messageId;
+            }
+        }
+
+        return null;
+    }
+
     public function setRefundRemoteOutId(string $key, string $remoteOutId): void
     {
         $refunds = $this->refunds();
@@ -315,7 +356,7 @@ final class PaymentDetails
      */
     public function recordExternalRefund(string $remoteOutId, string $status, int $amount, string $currency): string
     {
-        $key = 'autopay-' . $remoteOutId;
+        $key = self::externalRefundKey($remoteOutId);
         $refunds = $this->refunds();
         if (!isset($refunds[$key])) {
             $refunds[$key] = [
@@ -353,6 +394,11 @@ final class PaymentDetails
         $refunds = $this->data['refunds'] ?? [];
 
         return is_array($refunds) ? self::mapOfArrays($refunds) : [];
+    }
+
+    private static function externalRefundKey(string $remoteOutId): string
+    {
+        return 'autopay-' . $remoteOutId;
     }
 
     /**
